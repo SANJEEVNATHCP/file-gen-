@@ -77,6 +77,13 @@
       border-radius: 8px; color: #fff; background: var(--blue);
     }
     .main-nav { display: flex; align-items: center; gap: 6px; flex: 1; }
+    .mobile-nav-toggle {
+      display: none; align-items: center; justify-content: center; width: 40px; height: 40px;
+      border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink-soft);
+      cursor: pointer;
+    }
+    .mobile-nav-toggle:hover { border-color: #aab9c9; background: #f7f9fb; }
+    .mobile-nav-toggle svg { width: 19px; height: 19px; }
     .nav-link {
       border: 0; border-radius: 6px; padding: 8px 11px; background: transparent;
       text-decoration: none; color: var(--ink-soft); font-size: 13px; font-weight: 550;
@@ -93,11 +100,11 @@
       background: #e8f1fa; color: #155d9d;
     }
 
-    main { padding: 30px 0 56px; }
+    main { padding: 26px 0 56px; }
     .intro {
-      display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
-      align-items: center; gap: clamp(28px, 4vw, 54px); margin-bottom: 38px;
-      padding: clamp(22px, 3vw, 34px); border: 1px solid #dbe3ec;
+      display: grid; grid-template-columns: minmax(0, .92fr) minmax(0, 1.08fr);
+      align-items: center; gap: clamp(24px, 3.2vw, 42px); margin-bottom: 30px;
+      padding: clamp(22px, 2.6vw, 30px); border: 1px solid #dbe3ec;
       border-radius: 18px; background: var(--hero-surface);
     }
     .eyebrow {
@@ -142,7 +149,7 @@
     .step-rule { width: 21px; height: 1px; background: #cbd5e1; }
 
     .upload-panel {
-      position: relative; overflow: hidden; padding: 22px; border: 1px solid #d5dde7;
+      position: relative; overflow: hidden; padding: 24px; border: 1px solid #d5dde7;
       border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow);
     }
     .upload-panel::before {
@@ -291,22 +298,26 @@
     }
     @media (max-width: 660px) {
       .shell { width: min(100% - 32px, 540px); }
-      .header-inner { min-height: auto; flex-wrap: wrap; gap: 10px; padding: 13px 0 10px; }
+      .header-inner { min-height: auto; flex-wrap: wrap; gap: 10px; padding: 11px 0; }
       .brand { margin-right: auto; font-size: 17px; }
-      .main-nav { order: 3; flex-basis: 100%; overflow-x: auto; gap: 3px; padding: 4px 0 1px; scrollbar-width: none; }
-      .main-nav::-webkit-scrollbar { display: none; }
-      .nav-link { flex: none; padding: 8px 10px; font-size: 12px; }
+      .mobile-nav-toggle { display: inline-flex; }
+      .main-nav {
+        display: none; order: 3; flex-basis: 100%; flex-direction: column; align-items: stretch;
+        gap: 3px; padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: #fff;
+      }
+      .main-nav.is-open { display: flex; }
+      .main-nav .nav-link { width: 100%; flex: none; padding: 10px 11px; text-align: left; font-size: 13px; }
       .account-button { padding: 6px; }
       .account-label { display: none; }
-      main { padding: 34px 0 46px; }
-      .intro { gap: 14px; margin-bottom: 30px; padding: 16px; }
+      main { padding: 22px 0 46px; }
+      .intro { gap: 12px; margin-bottom: 24px; padding: 15px; }
       h1 { font-size: 35px; line-height: 1.06; }
       .intro-copy { margin-top: 7px; font-size: 13px; line-height: 1.45; }
       .price-note { flex-wrap: wrap; gap: 4px 8px; margin-top: 9px; padding: 6px 8px; font-size: 11px; }
       .price-note strong { white-space: nowrap; }
-      .upload-panel { padding: 17px; border-radius: 14px; }
+      .upload-panel { padding: 16px; border-radius: 14px; }
       .panel-heading h2 { font-size: 16px; }
-      .dropzone { min-height: 165px; }
+      .dropzone { min-height: 158px; margin-top: 15px; }
       .upload-controls { align-items: flex-start; flex-direction: column; }
       .upload-controls .button-primary { width: 100%; }
       .section-heading { align-items: flex-start; }
@@ -342,7 +353,13 @@
         </span>
         Filework
       </a>
-      <nav class="main-nav" aria-label="Main navigation">
+      <button class="mobile-nav-toggle" id="mobile-nav-toggle" type="button"
+        aria-label="Open navigation menu" aria-expanded="false" aria-controls="main-navigation">
+        <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path d="M3 5.5h14M3 10h14M3 14.5h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+      </button>
+      <nav class="main-nav" id="main-navigation" aria-label="Main navigation">
         <a class="nav-link" href="#home" aria-current="page">Home</a>
         <a class="nav-link" href="#tasks">All tasks</a>
         <button class="nav-link" type="button" data-notice="History is a visual placeholder and isn't included in this homepage preview.">History</button>
@@ -502,6 +519,9 @@
       const progressLabel = document.getElementById("progress-label");
       const progressValue = document.getElementById("progress-value");
       const toast = document.getElementById("toast");
+      const mobileNavToggle = document.getElementById("mobile-nav-toggle");
+      const mainNavigation = document.getElementById("main-navigation");
+      const mobileNavigationQuery = window.matchMedia("(max-width: 660px)");
       const files = [];
       let nextId = 0;
       let progressTimer = null;
@@ -663,6 +683,38 @@
             document.getElementById("task-status").textContent = "Task selection cleared.";
           }
         });
+      });
+
+      const closeMobileNavigation = ({ restoreFocus = false } = {}) => {
+        mainNavigation.classList.remove("is-open");
+        mobileNavToggle.setAttribute("aria-expanded", "false");
+        mobileNavToggle.setAttribute("aria-label", "Open navigation menu");
+        if (restoreFocus) mobileNavToggle.focus();
+      };
+
+      mobileNavToggle.addEventListener("click", () => {
+        const willOpen = mobileNavToggle.getAttribute("aria-expanded") !== "true";
+        mainNavigation.classList.toggle("is-open", willOpen);
+        mobileNavToggle.setAttribute("aria-expanded", String(willOpen));
+        mobileNavToggle.setAttribute("aria-label", willOpen ? "Close navigation menu" : "Open navigation menu");
+        if (willOpen) mainNavigation.querySelector(".nav-link")?.focus();
+      });
+
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && mobileNavigationQuery.matches &&
+            mobileNavToggle.getAttribute("aria-expanded") === "true") {
+          closeMobileNavigation({ restoreFocus: true });
+        }
+      });
+
+      mainNavigation.addEventListener("click", (event) => {
+        if (mobileNavigationQuery.matches && event.target.closest(".nav-link")) {
+          closeMobileNavigation();
+        }
+      });
+
+      mobileNavigationQuery.addEventListener("change", (event) => {
+        if (!event.matches) closeMobileNavigation();
       });
 
       function showToast(text) {
