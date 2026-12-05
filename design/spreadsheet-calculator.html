@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#F7F9FC">
+  <meta name="description" content="FileFlow Spreadsheet Calculator & Data Analysis workspace for XLSX, XLS, and CSV files.">
+  <title>Spreadsheet Calculator — FileFlow</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="spreadsheet-calculator.css">
+  <script src="spreadsheet-api.js" defer></script>
+  <script src="spreadsheet-components.js" defer></script>
+  <script src="spreadsheet-calculator.js" defer></script>
+</head>
+<body class="sc-body">
+  <a class="skip-link" href="#main-content">Skip to content</a>
+
+  <header class="site-header sc-header">
+    <div class="shell sc-header-inner">
+      <div class="sc-header-left">
+        <a class="brand" href="index.html" aria-label="FileFlow home">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none">
+              <path d="M6.5 3.75h6.75L17.75 8.25v11.5a1.5 1.5 0 0 1-1.5 1.5h-9.75a1.5 1.5 0 0 1-1.5-1.5v-14.5a1.5 1.5 0 0 1 1.5-1.5Z" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/>
+              <path d="M13 4v4.5h4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M8.5 12.75h7M8.5 16h4.25" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <span class="brand-name">FileFlow</span>
+        </a>
+        <span class="sc-header-sep" aria-hidden="true">/</span>
+        <a class="sc-back-link" href="all-tasks.html">
+          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M12.5 5 7.5 10l5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span>Back to tools</span>
+        </a>
+        <span class="sc-header-sep" aria-hidden="true">/</span>
+        <h1 class="sc-page-title">Spreadsheet Calculator</h1>
+      </div>
+
+      <div class="sc-header-actions">
+        <span class="sc-api-pill" id="sc-api-pill" title="Backend HTTP status">Checking backend…</span>
+        <a class="nav-link sc-help-link" href="index.html#faq">Help</a>
+        <button class="button-secondary sc-clear-btn" id="clear-workspace-btn" type="button" disabled>Clear workspace</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="sc-main" id="main-content">
+    <div class="shell sc-workspace-grid">
+      <!-- LEFT COLUMN: Upload, Metadata, Worksheet Selector & Preview -->
+      <div class="sc-col-primary">
+        <!-- File Upload Section -->
+        <section class="sc-card sc-upload-card" aria-labelledby="sc-upload-heading">
+          <div class="sc-card-head">
+            <div>
+              <h2 id="sc-upload-heading">Workbook Upload</h2>
+              <p class="sc-card-sub">Upload an XLSX, XLS, or CSV file (up to 50 MB) to inspect sheets and run calculations.</p>
+            </div>
+            <div class="sc-file-actions" id="sc-file-actions" hidden>
+              <button class="sc-btn-sm" id="sc-replace-btn" type="button">Replace file</button>
+              <button class="sc-btn-sm is-danger" id="sc-remove-btn" type="button">Remove</button>
+            </div>
+          </div>
+
+          <div class="sc-dropzone" id="sc-dropzone" role="button" tabindex="0" aria-labelledby="sc-drop-title" aria-describedby="sc-drop-sub">
+            <span class="sc-upload-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none">
+                <path d="M12 15V4m0 0L8 8m4-4 4 4M5 14v4.25c0 .97.78 1.75 1.75 1.75h10.5c.97 0 1.75-.78 1.75-1.75V14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+            <p class="sc-drop-title" id="sc-drop-title">Drop your spreadsheet here</p>
+            <p class="sc-drop-sub" id="sc-drop-sub">Supports XLSX, XLS, and CSV up to 50 MB</p>
+            <span class="button-primary sc-browse-btn">Browse files</span>
+          </div>
+          <input class="file-picker" id="sc-file-input" type="file" tabindex="-1" aria-hidden="true" accept=".xlsx,.xls,.csv">
+
+          <!-- Upload Progress -->
+          <div class="sc-progress-wrap" id="sc-progress-wrap" hidden>
+            <div class="sc-progress-head">
+              <span id="sc-progress-label">Uploading workbook…</span>
+              <span id="sc-progress-pct">0%</span>
+            </div>
+            <div class="sc-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="sc-progress-bar">
+              <div class="sc-progress-fill" id="sc-progress-fill"></div>
+            </div>
+            <div class="sc-progress-actions">
+              <button class="sc-btn-sm" id="sc-cancel-upload-btn" type="button">Cancel</button>
+            </div>
+          </div>
+
+          <!-- Selected File & Status Banner -->
+          <div class="sc-status-banner" id="sc-upload-status" role="status" aria-live="polite" hidden></div>
+        </section>
+
+        <!-- Workbook Metadata & Worksheet Selector -->
+        <section class="sc-card" id="sc-metadata-card" aria-labelledby="sc-meta-heading">
+          <div class="sc-card-head">
+            <div>
+              <h2 id="sc-meta-heading">Workbook Metadata</h2>
+              <p class="sc-card-sub">Actual worksheet structure and detected column types from the backend.</p>
+            </div>
+            <div class="sc-worksheet-picker" id="sc-worksheet-wrap">
+              <label for="sc-worksheet-select">Worksheet</label>
+              <select id="sc-worksheet-select" disabled>
+                <option value="">No workbook loaded</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="sc-meta-empty" id="sc-meta-empty">
+            Upload a supported spreadsheet to view filename, size, worksheet names, row/column counts, headers, and detected types.
+          </div>
+          <div class="sc-meta-grid" id="sc-meta-grid" hidden></div>
+          <div class="sc-headers-wrap" id="sc-headers-wrap" hidden></div>
+        </section>
+
+        <!-- Spreadsheet Preview (Stage 4) -->
+        <section class="sc-card" id="sc-preview-card" aria-labelledby="sc-preview-heading">
+          <div class="sc-card-head">
+            <div>
+              <h2 id="sc-preview-heading">Spreadsheet Preview</h2>
+              <p class="sc-card-sub">Backend-supplied rows with sticky headers and column selection (Stage 4).</p>
+            </div>
+          </div>
+          <div class="sc-empty-box" id="sc-preview-empty">
+            No spreadsheet rows loaded yet. Upload a workbook to preview rows from the backend.
+          </div>
+        </section>
+      </div>
+
+      <!-- RIGHT COLUMN: Calculation Categories, Config, Results & Downloads -->
+      <aside class="sc-col-secondary" aria-label="Calculation configuration and results">
+        <section class="sc-card" id="sc-calc-card" aria-labelledby="sc-calc-heading">
+          <div class="sc-card-head">
+            <div>
+              <h2 id="sc-calc-heading">Calculation Setup</h2>
+              <p class="sc-card-sub">Choose a calculation category and configure parameters (Stages 5–7).</p>
+            </div>
+          </div>
+          <div class="sc-category-tabs" role="tablist" aria-label="Calculation categories">
+            <button class="sc-cat-tab" type="button" role="tab" aria-selected="true" data-sc-cat="mathematical">Mathematical</button>
+            <button class="sc-cat-tab" type="button" role="tab" aria-selected="false" data-sc-cat="conditional">Conditional</button>
+            <button class="sc-cat-tab" type="button" role="tab" aria-selected="false" data-sc-cat="categorical">Categorical</button>
+            <button class="sc-cat-tab" type="button" role="tab" aria-selected="false" data-sc-cat="statistical">Statistical</button>
+          </div>
+          <div class="sc-empty-box" id="sc-config-placeholder">
+            Upload a workbook to unlock column selectors and calculation parameters.
+          </div>
+        </section>
+
+        <section class="sc-card" id="sc-results-card" aria-labelledby="sc-results-heading">
+          <div class="sc-card-head">
+            <div>
+              <h2 id="sc-results-heading">Results &amp; Download</h2>
+              <p class="sc-card-sub">Calculated metrics, summary tables, and workbook downloads (Stage 8).</p>
+            </div>
+          </div>
+          <div class="sc-empty-box" id="sc-results-empty">
+            Run a calculation to inspect actual backend results and download output files.
+          </div>
+        </section>
+      </aside>
+    </div>
+  </main>
+
+  <!-- Clear Workspace Confirmation Dialog -->
+  <dialog class="sc-dialog" id="sc-clear-dialog" aria-labelledby="sc-clear-title">
+    <div class="sc-dialog-card">
+      <h2 id="sc-clear-title">Clear active workspace?</h2>
+      <p>This removes the current file selection, preview, and calculation configuration from this view.</p>
+      <div class="sc-dialog-actions">
+        <button class="button-secondary" id="sc-clear-cancel" type="button">Cancel</button>
+        <button class="sc-danger-btn" id="sc-clear-confirm" type="button">Clear workspace</button>
+      </div>
+    </div>
+  </dialog>
+</body>
+</html>

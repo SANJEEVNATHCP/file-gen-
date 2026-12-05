@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#F7F9FC">
+  <meta name="description" content="Explore all 60 FileFlow tools across PDF, Image, Excel, CSV, Word, PowerPoint, Archive, and Text workflows.">
+  <title>All Tasks — FileFlow</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <script src="all-tasks.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" href="index.html" aria-label="FileFlow home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
+            <path d="M6.5 3.75h6.75L17.75 8.25v11.5a1.5 1.5 0 0 1-1.5 1.5h-9.75a1.5 1.5 0 0 1-1.5-1.5v-14.5a1.5 1.5 0 0 1 1.5-1.5Z" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/>
+            <path d="M13 4v4.5h4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M8.5 12.75h7M8.5 16h4.25" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <span class="brand-name">FileFlow</span>
+      </a>
+
+      <nav class="desktop-nav" aria-label="Main navigation">
+        <a class="nav-link" href="index.html">Home</a>
+        <a class="nav-link" href="all-tasks.html" aria-current="page">All tasks</a>
+        <a class="nav-link" href="workflow.html">Docs Workflow</a>
+        <a class="nav-link" href="index.html#faq">Help</a>
+      </nav>
+
+      <div class="header-actions">
+        <button class="mobile-nav-toggle" id="mobile-nav-toggle" type="button" aria-label="Open navigation menu" aria-expanded="false" aria-controls="mobile-menu">
+          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M3 5.5h14M3 10h14M3 14.5h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <dialog class="mobile-menu" id="mobile-menu" aria-labelledby="mobile-menu-title">
+    <div class="mobile-menu-inner shell">
+      <div class="mobile-menu-heading">
+        <h2 id="mobile-menu-title">Navigation</h2>
+        <button class="mobile-menu-close" id="mobile-menu-close" type="button" aria-label="Close navigation menu">
+          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="m5 5 10 10M15 5 5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <nav class="mobile-nav" aria-label="Mobile navigation">
+        <a class="nav-link" href="index.html">Home</a>
+        <a class="nav-link" href="all-tasks.html" aria-current="page">All tasks <span class="availability-label">60 tools</span></a>
+        <a class="nav-link" href="workflow.html">Docs Workflow <span class="availability-label">Studio</span></a>
+        <a class="nav-link" href="index.html#faq">Help</a>
+      </nav>
+    </div>
+  </dialog>
+
+  <main id="main-content">
+    <section class="catalog-hero" aria-labelledby="catalog-title">
+      <div class="shell">
+        <div class="catalog-hero-inner">
+          <div>
+            <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>COMPLETE TASK CATALOG · 60 TOOLS</p>
+            <h1 id="catalog-title">All file tasks. <span>Built for every format.</span></h1>
+            <p class="hero-copy">Browse all 60 everyday workflows across 8 file categories. Filter by format or search by task name and processor ID.</p>
+          </div>
+          <div class="catalog-summary-card" aria-label="Catalog overview">
+            <div class="catalog-stat">
+              <span class="catalog-stat-value">60</span>
+              <span class="catalog-stat-label">Total tools</span>
+            </div>
+            <div class="catalog-stat-divider" aria-hidden="true"></div>
+            <div class="catalog-stat">
+              <span class="catalog-stat-value">8</span>
+              <span class="catalog-stat-label">Categories</span>
+            </div>
+            <div class="catalog-stat-divider" aria-hidden="true"></div>
+            <div class="catalog-stat">
+              <span class="catalog-stat-value">Preview</span>
+              <span class="catalog-stat-label">Frontend catalog</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="catalog-toolbar" role="search" aria-label="Filter task catalog">
+          <div class="catalog-search-row">
+            <label class="search-field" for="task-search">
+              <svg class="search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <circle cx="9" cy="9" r="5.5" stroke="currentColor" stroke-width="1.6"/>
+                <path d="m13.2 13.2 3.5 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+              </svg>
+              <input id="task-search" type="search" placeholder="Search 60 tasks (e.g. Compress PDF, CSV, image.resize)..." autocomplete="off">
+            </label>
+            <span class="catalog-count" id="catalog-count" aria-live="polite">Showing 60 of 60 tasks</span>
+          </div>
+
+          <div class="filter-pills" id="filter-pills" role="tablist" aria-label="Filter by category"></div>
+        </div>
+
+        <p class="catalog-status" id="catalog-status" role="status" aria-live="polite" aria-atomic="true">Select any task card to inspect it in this catalog preview. Processing is not connected yet.</p>
+      </div>
+    </section>
+
+    <section class="catalog-band" aria-label="Task categories">
+      <div class="shell">
+        <div class="catalog-groups" id="catalog-groups"></div>
+
+        <div class="catalog-empty" id="catalog-empty" hidden>
+          <p class="catalog-empty-title">No matching tasks found</p>
+          <p class="catalog-empty-copy">Try a different keyword or reset the category filter to view all 60 tools.</p>
+          <button class="button-secondary" id="reset-filters" type="button">Reset filters</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <a class="footer-brand" href="index.html" aria-label="FileFlow home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
+            <path d="M6.5 3.75h6.75L17.75 8.25v11.5a1.5 1.5 0 0 1-1.5 1.5h-9.75a1.5 1.5 0 0 1-1.5-1.5v-14.5a1.5 1.5 0 0 1 1.5-1.5Z" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/>
+            <path d="M13 4v4.5h4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M8.5 12.75h7M8.5 16h4.25" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <span>FileFlow</span>
+      </a>
+      <p>Every file task. One simple workspace.</p>
+      <span class="footer-note">Complete 60-task catalog preview · Processing and checkout unavailable</span>
+    </div>
+  </footer>
+</body>
+</html>

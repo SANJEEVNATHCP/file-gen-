@@ -1,0 +1,19 @@
+use std::{future::Future, pin::Pin};
+
+use crate::{
+    error::AppError,
+    processing::{ProcessInput, ProcessOutput, ProcessingContext},
+};
+
+pub type ProcessorFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<ProcessOutput, AppError>> + Send + 'a>>;
+
+pub trait Processor: Send + Sync {
+    fn task_type(&self) -> &'static str;
+
+    fn process<'a>(
+        &'a self,
+        context: &'a ProcessingContext,
+        input: ProcessInput,
+    ) -> ProcessorFuture<'a>;
+}
