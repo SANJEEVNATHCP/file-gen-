@@ -1,0 +1,612 @@
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use crate::{
+    engines::spreadsheet_calculator::{InputFormat, OutputFormat, SpreadsheetMetadata},
+    error::AppError,
+};
+
+const ARTIFACT_TTL: Duration = Duration::from_secs(30 * 60);
+const MAX_ACTIVE_ARTIFACTS: usize = 256;
+
+#[derive(Clone, Debug)]
+pub struct FileArtifact {
+    pub id: String,
+    pub path: PathBuf,
+    pub file_name: String,
+    pub extension: String,
+    pub content_type: String,
+    pub size_bytes: u64,
+    pub created_at_unix: u64,
+    pub expires_at_unix: u64,
+    pub spreadsheet_metadata: Option<SpreadsheetMetadata>,
+}
+
+#[derive(Clone)]
+pub struct UploadArtifact {
+    pub id: String,
+    pub path: PathBuf,
+    pub file_name: String,
+    pub format: InputFormat,
+    pub metadata: SpreadsheetMetadata,
+}
+
+#[derive(Clone)]
+pub struct ResultArtifact {
+    pub id: String,
+    pub path: PathBuf,
+    pub file_name: String,
+    pub content_type: String,
+    pub format: Option<OutputFormat>,
+    pub worksheet: Option<String>,
+    pub status: &'static str,
+    pub size_bytes: u64,
+    pub input_files: Vec<crate::processing::FileMetadata>,
+    pub source_ids: Vec<String>,
+    pub error: Option<String>,
+    pub created_at_unix: u64,
+    pub expires_at_unix: u64,
+}
+
+#[derive(Default)]
+struct StoreState {
+    files: HashMap<String, StoredFile>,
+    uploads: HashMap<String, StoredUpload>,
+    results: HashMap<String, StoredResult>,
+}
+
+struct StoredFile {
+    artifact: FileArtifact,
+    expires_at: Instant,
+}
+
+struct StoredUpload {
+    artifact: UploadArtifact,
+    expires_at: Instant,
+}
+
+struct StoredResult {
+    artifact: ResultArtifact,
+    expires_at: Instant,
+}
+
+struct StoreInner {
+    root: PathBuf,
+    state: Mutex<StoreState>,
+}
+
+impl Drop for StoreInner {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.root) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(error = %error, "temporary file store cleanup failed");
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct FileStore {
+    inner: Arc<StoreInner>,
+}
+
+impl FileStore {
+    pub fn new() -> Result<Self, AppError> {
+        let root =
+            std::env::temp_dir().join(format!("filework-store-{:032x}", rand::random::<u128>()));
+        create_private_directory(&root).map_err(file_access_error)?;
+        fs::create_dir_all(root.join("jobs")).map_err(file_access_error)?;
+        fs::create_dir_all(root.join("files")).map_err(file_access_error)?;
+        Ok(Self {
+            inner: Arc::new(StoreInner {
+                root,
+                state: Mutex::new(StoreState::default()),
+            }),
+        })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.inner.root
+    }
+
+    pub fn is_valid_id(id: &str) -> bool {
+        id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }
+
+    pub fn new_file_id_and_path(&self, extension: &str) -> Result<(String, PathBuf), AppError> {
+        let mut state = self.lock_state()?;
+        self.expire(&mut state)?;
+        self.check_capacity(&state, "file.upload")?;
+        let id = allocate_id(&state)?;
+        let name = format!("{id}.{extension}");
+        Ok((id.clone(), self.inner.root.join("files").join(name)))
+    }
+
+    pub fn insert_file(&self, artifact: FileArtifact) -> Result<(), AppError> {
+        let mut state = self.lock_state()?;
+        self.expire(&mut state)?;
+        self.check_capacity(&state, "file.upload")?;
+        if self.id_taken(&state, &artifact.id) {
+            return Err(capacity_error("file.upload", "generated file ID collided"));
+        }
+        state.files.insert(
+            artifact.id.clone(),
+            StoredFile {
+                artifact,
+                expires_at: Instant::now() + ARTIFACT_TTL,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn file(&self, id: &str) -> Result<FileArtifact, ArtifactLookupError> {
+        let mut state = self.lock_state()?;
+        if state
+            .files
+            .get(id)
+            .is_some_and(|stored| stored.expires_at <= Instant::now())
+        {
+            return Err(ArtifactLookupError::Expired);
+        }
+        self.expire(&mut state)?;
+        state
+            .files
+            .get(id)
+            .map(|stored| stored.artifact.clone())
+            .ok_or(ArtifactLookupError::NotFound)
+    }
+
+    pub fn set_spreadsheet_metadata(
+        &self,
+        id: &str,
+        metadata: SpreadsheetMetadata,
+    ) -> Result<(), ArtifactLookupError> {
+        let mut state = self.lock_state()?;
+        match state.files.get_mut(id) {
+            Some(stored) => {
+                stored.artifact.spreadsheet_metadata = Some(metadata);
+                Ok(())
+            }
+            None => Err(ArtifactLookupError::NotFound),
+        }
+    }
+
+    pub fn delete_file(&self, id: &str) -> Result<(), ArtifactLookupError> {
+        let mut state = self.lock_state()?;
+        let Some(stored) = state.files.remove(id) else {
+            return Err(ArtifactLookupError::NotFound);
+        };
+        let derived = state
+            .results
+            .iter()
+            .filter(|(_, result)| result.artifact.source_ids.iter().any(|source| source == id))
+            .map(|(result_id, result)| (result_id.clone(), result.artifact.path.clone()))
+            .collect::<Vec<_>>();
+        for (result_id, path) in derived {
+            state.results.remove(&result_id);
+            self.remove_file(&path)?;
+        }
+        self.remove_file(&stored.artifact.path)?;
+        Ok(())
+    }
+
+    pub fn new_upload_id_and_path(&self) -> Result<(String, PathBuf), AppError> {
+        let mut state = self.lock_state()?;
+        self.expire(&mut state)?;
+        self.check_capacity(&state, "spreadsheet.upload")?;
+        let id = allocate_id(&state)?;
+        Ok((id.clone(), self.inner.root.join(format!("{id}.input"))))
+    }
+
+    pub fn insert_upload(&self, artifact: UploadArtifact) -> Result<(), AppError> {
+        let mut state = self.lock_state()?;
+        self.expire(&mut state)?;
+        self.check_capacity(&state, "spreadsheet.upload")?;
+        if self.id_taken(&state, &artifact.id) {
+            return Err(capacity_error(
+                "spreadsheet.upload",
+                "generated artifact ID collided",
+            ));
+        }
+        state.uploads.insert(
+            artifact.id.clone(),
+            StoredUpload {
+                artifact,
+                expires_at: Instant::now() + ARTIFACT_TTL,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn upload(&self, id: &str) -> Result<UploadArtifact, ArtifactLookupError> {
+        let mut state = self.lock_state()?;
+        if state
+            .uploads
+            .get(id)
+            .is_some_and(|stored| stored.expires_at <= Instant::now())
+        {
+            return Err(ArtifactLookupError::Expired);
+        }
+        self.expire(&mut state)?;
+        state
+            .uploads
+            .get(id)
+            .map(|stored| stored.artifact.clone())
+            .ok_or(ArtifactLookupError::NotFound)
+    }
+
+    pub fn delete_upload(&self, id: &str) -> Result<(), ArtifactLookupError> {
+        let mut state = self.lock_state()?;
+        let Some(stored) = state.uploads.remove(id) else {
+            return Err(ArtifactLookupError::NotFound);
+        };
+        self.remove_file(&stored.artifact.path)?;
+        Ok(())
+    }
+
+    pub fn new_job_dir(&self) -> Result<(String, PathBuf), AppError> {
+        let id = random_id();
+        let path = self.inner.root.join("jobs").join(&id);
+        fs::create_dir(&path).map_err(file_access_error)?;
+        Ok((id, path))
+    }
+
+    pub fn new_result_id_and_path(&self, extension: &str) -> Result<(String, PathBuf), AppError> {
+        let mut state = self.lock_state()?;
+        self.expire(&mut state)?;
+        self.check_capacity(&state, "result.create")?;
+        let id = allocate_id(&state)?;
+        Ok((
+            id.clone(),
+            self.inner.root.join(format!("{id}.{extension}")),
+        ))
+    }
+
+    pub fn insert_result(&self, artifact: ResultArtifact) -> Result<(), AppError> {
+        let mut state = self.lock_state()?;
+        self.expire(&mut state)?;
+        self.check_capacity(&state, "result.create")?;
+        if self.id_taken(&state, &artifact.id) {
+            return Err(capacity_error(
+                "result.create",
+                "generated result ID collided",
+            ));
+        }
+        state.results.insert(
+            artifact.id.clone(),
+            StoredResult {
+                artifact,
+                expires_at: Instant::now() + ARTIFACT_TTL,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn result(&self, id: &str) -> Result<ResultArtifact, ArtifactLookupError> {
+        let mut state = self.lock_state()?;
+        if state
+            .results
+            .get(id)
+            .is_some_and(|stored| stored.expires_at <= Instant::now())
+        {
+            return Err(ArtifactLookupError::Expired);
+        }
+        self.expire(&mut state)?;
+        state
+            .results
+            .get(id)
+            .map(|stored| stored.artifact.clone())
+            .ok_or(ArtifactLookupError::NotFound)
+    }
+
+    pub fn delete_result(&self, id: &str) -> Result<(), ArtifactLookupError> {
+        let mut state = self.lock_state()?;
+        let Some(stored) = state.results.remove(id) else {
+            return Err(ArtifactLookupError::NotFound);
+        };
+        self.remove_file(&stored.artifact.path)?;
+        Ok(())
+    }
+
+    pub fn remove_file(&self, path: &Path) -> Result<(), AppError> {
+        let canonical_root = self.inner.root.canonicalize().map_err(file_access_error)?;
+        let absolute = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.inner.root.join(path)
+        };
+        let candidate = match absolute.canonicalize() {
+            Ok(canonical) => canonical,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(file_access_error(error)),
+        };
+        if !candidate.starts_with(&canonical_root) {
+            return Err(AppError::FileAccess {
+                detail: "refusing to remove a path outside the workspace".to_owned(),
+            });
+        }
+        match fs::remove_file(&candidate) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(file_access_error(error)),
+        }
+    }
+
+    pub(crate) fn remove_job_dir(&self, path: &Path) {
+        let _ = fs::remove_dir_all(path);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn expire_all_for_test(&self) {
+        let mut state = self
+            .lock_state()
+            .expect("test store lock should be available");
+        let past = Instant::now() - Duration::from_secs(1);
+        for stored in state.files.values_mut() {
+            stored.expires_at = past;
+        }
+        for stored in state.uploads.values_mut() {
+            stored.expires_at = past;
+        }
+        for stored in state.results.values_mut() {
+            stored.expires_at = past;
+        }
+    }
+
+    fn lock_state(&self) -> Result<MutexGuard<'_, StoreState>, AppError> {
+        self.inner
+            .state
+            .lock()
+            .map_err(|error| AppError::Processing {
+                task_type: "storage".to_owned(),
+                detail: error.to_string(),
+            })
+    }
+
+    fn check_capacity(&self, state: &StoreState, task_type: &str) -> Result<(), AppError> {
+        if state.files.len() + state.uploads.len() + state.results.len() >= MAX_ACTIVE_ARTIFACTS {
+            return Err(capacity_error(
+                task_type,
+                "temporary artifact capacity reached",
+            ));
+        }
+        Ok(())
+    }
+
+    fn id_taken(&self, state: &StoreState, id: &str) -> bool {
+        state.files.contains_key(id)
+            || state.uploads.contains_key(id)
+            || state.results.contains_key(id)
+    }
+
+    fn expire(&self, state: &mut StoreState) -> Result<(), AppError> {
+        let now = Instant::now();
+        let expired_files = state
+            .files
+            .iter()
+            .filter(|(_, stored)| stored.expires_at <= now)
+            .map(|(id, stored)| (id.clone(), stored.artifact.path.clone()))
+            .collect::<Vec<_>>();
+        for (id, path) in expired_files {
+            state.files.remove(&id);
+            self.remove_file(&path)?;
+        }
+        let expired_uploads = state
+            .uploads
+            .iter()
+            .filter(|(_, stored)| stored.expires_at <= now)
+            .map(|(id, stored)| (id.clone(), stored.artifact.path.clone()))
+            .collect::<Vec<_>>();
+        for (id, path) in expired_uploads {
+            state.uploads.remove(&id);
+            self.remove_file(&path)?;
+        }
+        let expired_results = state
+            .results
+            .iter()
+            .filter(|(_, stored)| stored.expires_at <= now)
+            .map(|(id, stored)| (id.clone(), stored.artifact.path.clone()))
+            .collect::<Vec<_>>();
+        for (id, path) in expired_results {
+            state.results.remove(&id);
+            self.remove_file(&path)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+pub enum ArtifactLookupError {
+    NotFound,
+    Expired,
+    Internal(String),
+}
+
+impl From<AppError> for ArtifactLookupError {
+    fn from(error: AppError) -> Self {
+        Self::Internal(error.to_string())
+    }
+}
+
+pub fn expires_at_unix() -> u64 {
+    unix_now() + ARTIFACT_TTL.as_secs()
+}
+
+pub fn created_at_unix() -> u64 {
+    unix_now()
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn allocate_id(state: &StoreState) -> Result<String, AppError> {
+    for _ in 0..16 {
+        let id = random_id();
+        if !state.files.contains_key(&id)
+            && !state.uploads.contains_key(&id)
+            && !state.results.contains_key(&id)
+        {
+            return Ok(id);
+        }
+    }
+    Err(capacity_error("storage", "unable to allocate a unique ID"))
+}
+
+fn random_id() -> String {
+    format!("{:032x}", rand::random::<u128>())
+}
+
+fn capacity_error(task_type: &str, detail: &str) -> AppError {
+    AppError::Processing {
+        task_type: task_type.to_owned(),
+        detail: detail.to_owned(),
+    }
+}
+
+fn create_private_directory(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700).create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir(path)
+    }
+}
+
+fn file_access_error(error: std::io::Error) -> AppError {
+    AppError::FileAccess {
+        detail: error.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ArtifactLookupError, FileArtifact, FileStore};
+
+    fn artifact(id: &str, path: std::path::PathBuf) -> FileArtifact {
+        FileArtifact {
+            id: id.to_owned(),
+            path,
+            file_name: "sample.csv".to_owned(),
+            extension: "csv".to_owned(),
+            content_type: "text/csv".to_owned(),
+            size_bytes: 8,
+            created_at_unix: 0,
+            expires_at_unix: 0,
+            spreadsheet_metadata: None,
+        }
+    }
+
+    #[test]
+    fn allocates_file_paths_inside_the_private_store_root() {
+        let store = FileStore::new().expect("store should be created");
+        let (id, path) = store
+            .new_file_id_and_path("csv")
+            .expect("file path should be allocated");
+
+        assert!(FileStore::is_valid_id(&id));
+        assert_eq!(path.parent(), Some(store.root().join("files").as_path()));
+        assert_eq!(
+            path.extension().and_then(|value| value.to_str()),
+            Some("csv")
+        );
+    }
+
+    #[test]
+    fn validates_opaque_identifiers() {
+        assert!(FileStore::is_valid_id("0123456789abcdef0123456789abcdef"));
+        assert!(!FileStore::is_valid_id("../0123456789abcdef0123456789ab"));
+        assert!(!FileStore::is_valid_id("not-an-id"));
+    }
+
+    #[test]
+    fn stored_files_are_isolated_per_store_instance() {
+        let owner = FileStore::new().expect("owner store should be created");
+        let other = FileStore::new().expect("other store should be created");
+        let (id, path) = owner
+            .new_file_id_and_path("csv")
+            .expect("file path should be allocated");
+        owner
+            .insert_file(artifact(&id, path))
+            .expect("file should be stored");
+
+        assert!(owner.file(&id).is_ok());
+        assert!(matches!(
+            other.file(&id),
+            Err(ArtifactLookupError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn expired_artifacts_are_reported_as_expired() {
+        let store = FileStore::new().expect("store should be created");
+        let (id, path) = store
+            .new_file_id_and_path("csv")
+            .expect("file path should be allocated");
+        std::fs::write(&path, "a,b\n1,2\n").expect("fixture should be written");
+        store
+            .insert_file(artifact(&id, path))
+            .expect("file should be stored");
+        store.expire_all_for_test();
+
+        assert!(matches!(store.file(&id), Err(ArtifactLookupError::Expired)));
+    }
+
+    #[test]
+    fn deleting_a_file_also_removes_derived_results() {
+        let store = FileStore::new().expect("store should be created");
+        let (file_id, file_path) = store
+            .new_file_id_and_path("csv")
+            .expect("file path should be allocated");
+        std::fs::write(&file_path, "a,b\n1,2\n").expect("fixture should be written");
+        store
+            .insert_file(artifact(&file_id, file_path))
+            .expect("file should be stored");
+
+        let (result_id, result_path) = store
+            .new_result_id_and_path("csv")
+            .expect("result path should be allocated");
+        std::fs::write(&result_path, "x,y").expect("result fixture should be written");
+        let result = super::ResultArtifact {
+            id: result_id.clone(),
+            path: result_path.clone(),
+            file_name: "result.csv".to_owned(),
+            content_type: "text/csv".to_owned(),
+            format: None,
+            worksheet: None,
+            status: "completed",
+            size_bytes: 3,
+            input_files: Vec::new(),
+            source_ids: vec![file_id.clone()],
+            error: None,
+            created_at_unix: 0,
+            expires_at_unix: 0,
+        };
+        store
+            .insert_result(result)
+            .expect("result should be stored");
+
+        store
+            .delete_file(&file_id)
+            .expect("file and derived results should be deleted");
+
+        assert!(matches!(
+            store.result(&result_id),
+            Err(ArtifactLookupError::NotFound)
+        ));
+        assert!(!result_path.exists());
+    }
+}

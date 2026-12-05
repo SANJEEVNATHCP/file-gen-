@@ -1,12 +1,15 @@
 use crate::{engines::tabular::Table, error::AppError};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum ColumnSelector {
     Index(usize),
     Name(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "issue", rename_all = "snake_case")]
 pub enum HeaderIssue {
     Missing {
         column_index: usize,
@@ -17,7 +20,7 @@ pub enum HeaderIssue {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct HeaderInspection {
     pub issues: Vec<HeaderIssue>,
 }

@@ -125,9 +125,45 @@
     tbody.replaceChildren(...bodyRows);
   }
 
+  function formatResultNumber(val, precision = 2, rounding = "half_up") {
+    if (val === null || val === undefined || Number.isNaN(Number(val))) return "—";
+    const num = Number(val);
+    if (rounding === "none") return String(num);
+    return num.toLocaleString(undefined, {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: Number(precision)
+    });
+  }
+
+  function renderResultTable(thead, tbody, headers, rows) {
+    const trHead = document.createElement("tr");
+    headers.forEach((h) => {
+      const th = document.createElement("th");
+      th.scope = "col";
+      th.textContent = String(h);
+      trHead.append(th);
+    });
+    thead.replaceChildren(trHead);
+
+    tbody.replaceChildren(
+      ...rows.slice(0, 100).map((row) => {
+        const tr = document.createElement("tr");
+        headers.forEach((_, i) => {
+          const td = document.createElement("td");
+          const cell = Array.isArray(row) ? row[i] : null;
+          td.textContent = cell === null || cell === undefined ? "" : String(cell);
+          tr.append(td);
+        });
+        return tr;
+      })
+    );
+  }
+
   window.FileFlowSpreadsheetComponents = {
     formatFileSize,
+    formatResultNumber,
     renderMetadata,
-    renderPreviewTable
+    renderPreviewTable,
+    renderResultTable
   };
 })();

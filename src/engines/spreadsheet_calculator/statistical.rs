@@ -1,34 +1,38 @@
 use std::collections::HashMap;
 
 use crate::{engines::tabular::CellValue, error::AppError};
+use serde::{Deserialize, Serialize};
 
 use super::mathematical::{average, numeric_value, variance, NumericPolicy};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+const MAX_PERCENTILES: usize = 1_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OutlierMethod {
     TukeyIqr,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Frequency {
     pub value: f64,
     pub count: usize,
     pub percentage: f64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Percentile {
     pub percentile: f64,
     pub value: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Outlier {
     pub data_row: usize,
     pub value: f64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StatisticsSummary {
     pub count: usize,
     pub missing_count: usize,
@@ -49,7 +53,7 @@ pub struct StatisticsSummary {
     pub outliers: Vec<Outlier>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CorrelationResult {
     pub paired_count: usize,
     pub coefficient: Option<f64>,
@@ -61,6 +65,12 @@ pub fn summarize(
     percentiles: &[f64],
     outlier_method: OutlierMethod,
 ) -> Result<StatisticsSummary, AppError> {
+    if percentiles.len() > MAX_PERCENTILES {
+        return Err(statistics_error(
+            "percentiles",
+            "at most 1000 percentiles may be requested",
+        ));
+    }
     if percentiles
         .iter()
         .any(|percentile| !percentile.is_finite() || !(0.0..=100.0).contains(percentile))
@@ -92,23 +102,23 @@ pub fn summarize(
     let first_quartile = quantile(&sorted, 25.0);
     let third_quartile = quantile(&sorted, 75.0);
     let frequency = frequencies(&numeric);
-    let modes = frequency
-        .iter()
-        .filter(|entry| entry.count > 1)
-        .filter(|entry| {
-            frequency
-                .iter()
-                .all(|candidate| candidate.count <= entry.count)
-        })
-        .map(|entry| entry.value)
-        .collect();
+    let maximum_frequency = frequency.iter().map(|entry| entry.count).max().unwrap_or(1);
+    let modes = if maximum_frequency > 1 {
+        frequency
+            .iter()
+            .filter(|entry| entry.count == maximum_frequency)
+            .map(|entry| entry.value)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let outliers = match outlier_method {
-        OutlierMethod::TukeyIqr => tukey_outliers(&rows, first_quartile, third_quartile),
+        OutlierMethod::TukeyIqr => tukey_outliers(&rows, first_quartile, third_quartile)?,
     };
     let variance_population = variance(&numeric, false);
     let variance_sample = variance(&numeric, true);
 
-    Ok(StatisticsSummary {
+    let result = StatisticsSummary {
         count: numeric.len(),
         missing_count,
         invalid_count,
@@ -132,7 +142,38 @@ pub fn summarize(
             .collect(),
         frequency,
         outliers,
-    })
+    };
+    if [
+        result.minimum,
+        result.maximum,
+        result.mean,
+        result.median,
+        result.first_quartile,
+        result.third_quartile,
+        result.variance_population,
+        result.variance_sample,
+        result.standard_deviation_population,
+        result.standard_deviation_sample,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|value| !value.is_finite())
+        || result
+            .percentiles
+            .iter()
+            .filter_map(|percentile| percentile.value)
+            .any(|value| !value.is_finite())
+        || result
+            .frequency
+            .iter()
+            .any(|entry| !entry.percentage.is_finite())
+    {
+        return Err(statistics_error(
+            "values",
+            "statistics produced a non-finite numeric result",
+        ));
+    }
+    Ok(result)
 }
 
 pub fn correlation(
@@ -198,7 +239,7 @@ fn quantile(sorted: &[f64], percentile: f64) -> Option<f64> {
         Some(sorted[lower])
     } else {
         let weight = position - lower as f64;
-        Some(sorted[lower] + (sorted[upper] - sorted[lower]) * weight)
+        Some(sorted[lower] * (1.0 - weight) + sorted[upper] * weight)
     }
 }
 
@@ -235,20 +276,24 @@ fn tukey_outliers(
     rows: &[(usize, f64)],
     first_quartile: Option<f64>,
     third_quartile: Option<f64>,
-) -> Vec<Outlier> {
+) -> Result<Vec<Outlier>, AppError> {
     let (Some(first_quartile), Some(third_quartile)) = (first_quartile, third_quartile) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let spread = third_quartile - first_quartile;
     let lower_fence = first_quartile - 1.5 * spread;
     let upper_fence = third_quartile + 1.5 * spread;
-    rows.iter()
+    if !spread.is_finite() || !lower_fence.is_finite() || !upper_fence.is_finite() {
+        return Err(statistics_error("values", "outlier fences are not finite"));
+    }
+    Ok(rows
+        .iter()
         .filter(|(_, value)| *value < lower_fence || *value > upper_fence)
         .map(|(data_row, value)| Outlier {
             data_row: *data_row,
             value: *value,
         })
-        .collect()
+        .collect())
 }
 
 fn statistics_error(parameter: &str, detail: &str) -> AppError {
@@ -343,5 +388,12 @@ mod tests {
     fn validates_requested_percentiles() {
         let values = cells(&["1"]);
         assert!(summarize(&refs(&values), policy(), &[101.0], OutlierMethod::TukeyIqr).is_err());
+        assert!(summarize(
+            &refs(&values),
+            policy(),
+            &vec![50.0; 1_001],
+            OutlierMethod::TukeyIqr
+        )
+        .is_err());
     }
 }

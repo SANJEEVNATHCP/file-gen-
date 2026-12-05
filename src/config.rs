@@ -9,11 +9,23 @@ const DEFAULT_BIND_ADDR: &str = "127.0.0.1:3000";
 const BIND_ADDR_ENV: &str = "FILEWORK_BIND_ADDR";
 pub const DEFAULT_MAX_FILE_SIZE_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_FILE_SIZE_ENV: &str = "FILEWORK_MAX_FILE_SIZE_BYTES";
+const CORS_ORIGIN_ENV: &str = "FILEWORK_CORS_ALLOWED_ORIGIN";
+const MAX_CONCURRENT_TASKS_ENV: &str = "FILEWORK_MAX_CONCURRENT_TASKS";
+const TASK_TIMEOUT_SECONDS_ENV: &str = "FILEWORK_TASK_TIMEOUT_SECONDS";
+const SPREADSHEET_CONCURRENCY_ENV: &str = "FILEWORK_SPREADSHEET_CONCURRENCY";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+const DEFAULT_MAX_CONCURRENT_TASKS: usize = 4;
+const DEFAULT_TASK_TIMEOUT_SECONDS: u64 = 300;
+const DEFAULT_SPREADSHEET_CONCURRENCY: usize = 2;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
     pub bind_addr: SocketAddr,
     pub max_file_size_bytes: u64,
+    pub allowed_origin: Option<String>,
+    pub max_concurrent_tasks: usize,
+    pub task_timeout_seconds: u64,
+    pub spreadsheet_concurrency: usize,
 }
 
 impl AppConfig {
@@ -36,11 +48,79 @@ impl AppConfig {
                 });
             }
         };
+        let allowed_origin = match env::var(CORS_ORIGIN_ENV) {
+            Ok(value) => {
+                let value = value.trim().to_owned();
+                if value.is_empty() || value == "*" || value.contains(',') {
+                    return Err(AppError::Configuration {
+                        detail: format!(
+                            "{CORS_ORIGIN_ENV} must be one explicit origin, or be unset"
+                        ),
+                    });
+                }
+                Some(value)
+            }
+            Err(env::VarError::NotPresent) => None,
+            Err(error @ env::VarError::NotUnicode(_)) => {
+                return Err(AppError::Configuration {
+                    detail: error.to_string(),
+                });
+            }
+        };
+        let max_concurrent_tasks =
+            parse_positive_usize(MAX_CONCURRENT_TASKS_ENV, DEFAULT_MAX_CONCURRENT_TASKS)?;
+        let task_timeout_seconds =
+            parse_positive_u64(TASK_TIMEOUT_SECONDS_ENV, DEFAULT_TASK_TIMEOUT_SECONDS)?;
+        let spreadsheet_concurrency =
+            parse_positive_usize(SPREADSHEET_CONCURRENCY_ENV, DEFAULT_SPREADSHEET_CONCURRENCY)?;
 
         Ok(Self {
             bind_addr,
             max_file_size_bytes,
+            allowed_origin,
+            max_concurrent_tasks,
+            task_timeout_seconds,
+            spreadsheet_concurrency,
         })
+    }
+}
+
+fn parse_positive(value: &str, name: &str) -> Result<u64, AppError> {
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|value| *value > 0)
+        .ok_or_else(|| AppError::Configuration {
+            detail: format!("{name} must be a positive integer"),
+        })
+}
+
+fn parse_positive_usize(name: &str, default: usize) -> Result<usize, AppError> {
+    match env::var(name) {
+        Ok(value) => value
+            .parse::<usize>()
+            .ok()
+            .filter(|value| *value > 0)
+            .ok_or_else(|| AppError::Configuration {
+                detail: format!("{name} must be a positive integer"),
+            }),
+        Err(env::VarError::NotPresent) => Ok(default),
+        Err(error @ env::VarError::NotUnicode(_)) => Err(AppError::Configuration {
+            detail: error.to_string(),
+        }),
+    }
+}
+
+fn parse_positive_u64(name: &str, default: u64) -> Result<u64, AppError> {
+    match env::var(name) {
+        Ok(value) => {
+            let value = parse_positive(&value, name)?;
+            Ok(value)
+        }
+        Err(env::VarError::NotPresent) => Ok(default),
+        Err(error @ env::VarError::NotUnicode(_)) => Err(AppError::Configuration {
+            detail: error.to_string(),
+        }),
     }
 }
 

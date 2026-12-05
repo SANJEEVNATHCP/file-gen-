@@ -4,8 +4,10 @@ use crate::{
     engines::tabular::{CellValue, Table},
     error::AppError,
 };
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum CategoryValue {
     Missing,
     Text(String),
@@ -14,14 +16,16 @@ pub enum CategoryValue {
     Boolean(bool),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MissingCategoryPolicy {
     Omit,
     Include,
     Error,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CategoryNormalization {
     pub trim_whitespace: bool,
     pub lowercase_text: bool,
@@ -36,13 +40,13 @@ impl Default for CategoryNormalization {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CategoryMapping {
     pub from: CategoryValue,
     pub to: CategoryValue,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CategoryGroup {
     pub category: Vec<CategoryValue>,
     pub count: usize,
@@ -83,13 +87,23 @@ pub fn group_by(
     mappings: &[CategoryMapping],
     rare_count_below: Option<usize>,
 ) -> Result<Vec<CategoryGroup>, AppError> {
-    if group_columns.is_empty()
+    if first_data_row > table.rows.len()
+        || group_columns.is_empty()
         || group_columns.iter().any(|column| *column >= table.width())
         || value_column.is_some_and(|column| column >= table.width())
     {
         return Err(invalid_category(
             "columns",
-            "grouping and value columns must refer to existing columns",
+            "row offset and grouping/value columns must be valid",
+        ));
+    }
+    if mappings.iter().any(|mapping| {
+        matches!(mapping.from, CategoryValue::Number(value) if !value.is_finite())
+            || matches!(mapping.to, CategoryValue::Number(value) if !value.is_finite())
+    }) {
+        return Err(invalid_category(
+            "mapping",
+            "mapped numeric categories must be finite",
         ));
     }
 
@@ -100,9 +114,6 @@ pub fn group_by(
         let mut contains_missing = false;
         for column in group_columns {
             let mut category = category_value(&row[*column]);
-            if matches!(category, CategoryValue::Missing) {
-                contains_missing = true;
-            }
             category = normalize_category(category, normalization);
             category = apply_mapping(category, mappings, normalization);
             if matches!(category, CategoryValue::Missing) {
@@ -245,6 +256,9 @@ fn normalize_category(
             } else {
                 text
             };
+            if normalization.trim_whitespace && text.is_empty() {
+                return CategoryValue::Missing;
+            }
             CategoryValue::Text(if normalization.lowercase_text {
                 text.to_lowercase()
             } else {
@@ -273,7 +287,11 @@ fn category_key(value: &CategoryValue) -> CategoryKey {
         CategoryValue::Missing => CategoryKey::Missing,
         CategoryValue::Text(value) => CategoryKey::Text(value.clone()),
         CategoryValue::Integer(value) => CategoryKey::Integer(*value),
-        CategoryValue::Number(value) => CategoryKey::Number(value.to_bits()),
+        CategoryValue::Number(value) => CategoryKey::Number(if *value == 0.0 {
+            0.0_f64.to_bits()
+        } else {
+            value.to_bits()
+        }),
         CategoryValue::Boolean(value) => CategoryKey::Boolean(*value),
     }
 }

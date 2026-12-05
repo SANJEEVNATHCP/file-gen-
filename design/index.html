@@ -68,7 +68,6 @@
     <section class="hero-band" id="home" aria-labelledby="page-title">
       <div class="shell hero-grid">
         <div class="hero-content">
-          <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>YOUR EVERYDAY FILE WORKSPACE</p>
           <h1 id="page-title">Every file task.<br><span>One simple workspace.</span></h1>
           <p class="hero-copy">Convert, organize and prepare your everyday files with simple, affordable tools.</p>
           <div class="hero-actions">
@@ -78,20 +77,7 @@
                 <path d="M4 10h12m-5-5 5 5-5 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
             </a>
-            <button class="button-secondary" id="hero-choose-files" type="button">
-              <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                <path d="M10 12.5V4m0 0L6.75 7.25M10 4l3.25 3.25M4.5 12.75v2a1.25 1.25 0 0 0 1.25 1.25h8.5a1.25 1.25 0 0 0 1.25-1.25v-2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
-              Choose files
-            </button>
           </div>
-          <p class="hero-support">
-            <span>PDF, Word, Excel, CSV, JPG, PNG, WebP</span>
-            <span class="hero-support-sep" aria-hidden="true">·</span>
-            <span>Up to 20 MB per file</span>
-            <span class="hero-support-sep" aria-hidden="true">·</span>
-            <span>Local preview only</span>
-          </p>
         </div>
 
         <div class="hero-visual" aria-hidden="true">
@@ -213,254 +199,383 @@
       </div>
     </section>
 
-    <section class="upload-band" id="upload-section" aria-labelledby="upload-title">
-      <div class="shell">
-        <div class="upload-panel">
-          <div class="upload-panel-bar">
-            <div class="upload-panel-title">
-              <span class="upload-status-dot" aria-hidden="true"></span>
-              <span>Local file preview</span>
-            </div>
-            <div class="upload-panel-limits" aria-hidden="true">
-              <span class="upload-limit-pill">20 MB per file</span>
-              <span class="upload-limit-pill is-accent">No server upload</span>
-            </div>
-          </div>
-
-          <div class="upload-panel-body">
-            <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-labelledby="upload-title" aria-describedby="upload-subtitle">
-              <span class="upload-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none">
-                  <path d="M12 15V4m0 0L8 8m4-4 4 4M5 14v4.25c0 .97.78 1.75 1.75 1.75h10.5c.97 0 1.75-.78 1.75-1.75V14" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
-              </span>
-              <h2 class="drop-title" id="upload-title">Drop your files here</h2>
-              <p class="drop-subtitle" id="upload-subtitle">Choose a file from your device to get started.</p>
-              <span class="button-primary browse-label">
-                <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                  <path d="M3.5 6.25A1.75 1.75 0 0 1 5.25 4.5h3.17c.46 0 .9.18 1.23.51l.84.84c.19.19.44.3.71.3h3.55A1.75 1.75 0 0 1 16.5 7.9v6.35A1.75 1.75 0 0 1 14.75 16h-9.5A1.75 1.75 0 0 1 3.5 14.25v-8Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
-                </svg>
-                Browse files
-              </span>
-              <div class="file-formats-row" aria-label="Supported formats: PDF, Word, Excel, CSV, JPG, PNG, WebP">
-                <span class="format-chip is-pdf">PDF</span>
-                <span class="format-chip is-doc">DOCX</span>
-                <span class="format-chip is-sheet">XLSX / CSV</span>
-                <span class="format-chip is-image">JPG / PNG / WebP</span>
-              </div>
-            </div>
-            <input class="file-picker" id="file-input" type="file" tabindex="-1" aria-hidden="true" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.jpg,.jpeg,.png,.webp">
-
-            <div class="selected-files" id="selected-files" hidden>
-              <div class="selected-files-heading">
-                <h3>Selected files</h3>
-                <span class="file-count" id="file-count">0 files</span>
-              </div>
-              <ul class="file-list" id="file-list" aria-label="Selected files"></ul>
-            </div>
-            <p class="file-message" id="file-message" role="status" aria-live="polite" aria-atomic="true"></p>
-          </div>
-
-          <div class="upload-footer">
-            <p class="local-note">
-              <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                <path d="M6 8V6.25a4 4 0 0 1 8 0V8m-9.25 0h10.5v8.25H4.75V8Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
-                <circle cx="10" cy="12" r="1" fill="currentColor"/>
-              </svg>
-              <span>Local preview only. Selected files stay on your device; server uploads and processing are not connected.</span>
-            </p>
-            <button class="button-ghost" id="browse-tasks-button" type="button">
-              Browse popular tasks
-              <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                <path d="M4 10h12m-5-5 5 5-5 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
-            </button>
-          </div>
-        </div>
-      </div>
-    </section>
-
     <section class="tasks-band" id="popular-tasks" aria-labelledby="tasks-title">
       <div class="shell">
-        <div class="section-heading">
+        <div class="section-heading tasks-heading">
           <div>
-            <p class="section-kicker">Everyday tools</p>
-            <h2 id="tasks-title" tabindex="-1">Popular tasks</h2>
-            <p>Explore the six core workflows FileFlow is being shaped around.</p>
+            <h2 id="tasks-title" tabindex="-1">Feature categories</h2>
+            <p>Explore the eight tool categories FileFlow is built around.</p>
           </div>
           <a class="section-meta section-meta-link" href="all-tasks.html">View all 60 tools →</a>
         </div>
         <div class="task-grid">
-          <button class="task-card" type="button" aria-pressed="false" data-task="PDF Compression" data-category="pdf">
-            <span class="task-icon icon-pdf" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none"><path d="M6 3.5h8l4 4v13H6v-17Z" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/><path d="M14 4v4h4M9 12h6m-6 3h4" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>
-            </span>
-            <span class="task-content">
-              <span class="task-title">PDF Compression <svg class="task-arrow" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 10h12m-5-5 5 5-5 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-              <span class="task-summary">Make large PDFs easier to send and store.</span>
-              <span class="task-action">Select task <span aria-hidden="true">→</span></span>
-            </span>
-          </button>
-          <button class="task-card" type="button" aria-pressed="false" data-task="PDF Merger" data-category="pdf">
-            <span class="task-icon icon-pdf" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none"><path d="M6 3.5h8l4 4v13H6v-17Z" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/><path d="M14 4v4h4M9 12h6m-6 3h6m-6-6h2" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>
-            </span>
-            <span class="task-content">
-              <span class="task-title">PDF Merger <svg class="task-arrow" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 10h12m-5-5 5 5-5 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-              <span class="task-summary">Bring pages from separate files together.</span>
-              <span class="task-action">Select task <span aria-hidden="true">→</span></span>
-            </span>
-          </button>
-          <button class="task-card" type="button" aria-pressed="false" data-task="Photo Resizer" data-category="image">
-            <span class="task-icon icon-image" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none"><rect x="3.5" y="4.5" width="17" height="15" rx="2" stroke="currentColor" stroke-width="1.55"/><circle cx="9" cy="9.5" r="1.5" stroke="currentColor" stroke-width="1.4"/><path d="m5.5 17 4.2-4 2.8 2 2.5-2.5 3.5 3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </span>
-            <span class="task-content">
-              <span class="task-title">Photo Resizer <svg class="task-arrow" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 10h12m-5-5 5 5-5 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-              <span class="task-summary">Get image dimensions right for any use.</span>
-              <span class="task-action">Select task <span aria-hidden="true">→</span></span>
-            </span>
-          </button>
-          <button class="task-card" type="button" aria-pressed="false" data-task="Image Compression" data-category="image">
-            <span class="task-icon icon-image" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none"><rect x="3.5" y="4.5" width="17" height="15" rx="2" stroke="currentColor" stroke-width="1.55"/><path d="m5.5 17 4-4 3 2 2.3-2.3 3.7 3.3M7 8.5h.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </span>
-            <span class="task-content">
-              <span class="task-title">Image Compression <svg class="task-arrow" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 10h12m-5-5 5 5-5 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-              <span class="task-summary">Reduce image file size while keeping it clear.</span>
-              <span class="task-action">Select task <span aria-hidden="true">→</span></span>
-            </span>
-          </button>
-          <button class="task-card" type="button" aria-pressed="false" data-task="Excel Cleaner" data-category="sheet">
-            <span class="task-icon icon-sheet" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none"><rect x="4" y="3.5" width="16" height="17" rx="2" stroke="currentColor" stroke-width="1.55"/><path d="M4.5 8.5h15m-15 5h15M10 8.5V20m5-11.5V20" stroke="currentColor" stroke-width="1.35"/></svg>
-            </span>
-            <span class="task-content">
-              <span class="task-title">Excel Cleaner <svg class="task-arrow" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 10h12m-5-5 5 5-5 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-              <span class="task-summary">Tidy up spreadsheet formatting and data.</span>
-              <span class="task-action">Select task <span aria-hidden="true">→</span></span>
-            </span>
-          </button>
-          <button class="task-card" type="button" aria-pressed="false" data-task="Application Document Preparation" data-category="doc">
-            <span class="task-icon icon-doc" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none"><path d="M6 3.5h8l4 4v13H6v-17Z" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/><path d="M14 4v4h4M9 12h6m-6 3h5m-5 3h3" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>
-            </span>
-            <span class="task-content">
-              <span class="task-title">Application Document Prep <svg class="task-arrow" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 10h12m-5-5 5 5-5 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-              <span class="task-summary">Prepare a polished document for your next application.</span>
-              <span class="task-action">Select task <span aria-hidden="true">→</span></span>
-            </span>
-          </button>
+          <a class="task-card" href="all-tasks.html?category=pdf" data-task="PDF Tools" data-category="pdf">
+            <div class="task-card-visual is-pdf" aria-hidden="true">
+              <div class="task-mock-window">
+                <div class="task-mock-dots"><span></span><span></span><span></span></div>
+                <div class="task-mock-body">
+                  <div class="task-mock-pages">
+                    <div class="mock-page"><span></span><span></span></div>
+                    <span class="mock-plus">+</span>
+                    <div class="mock-page"><span></span><span></span></div>
+                  </div>
+                  <div class="task-mock-pill-row">
+                    <span class="mock-pill is-pdf">Merge · Split · Compress</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="task-card-body">
+              <span class="task-title">PDF Tools</span>
+              <span class="task-summary">Merge, split, compress, convert, protect, organize and extract PDF content.</span>
+              <span class="task-card-footer">
+                <span class="task-count-pill">15 tasks</span>
+                <svg class="task-arrow" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M6 14 14 6m0 0H7.5M14 6v6.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+            </div>
+          </a>
+
+          <a class="task-card" href="all-tasks.html?category=image" data-task="Image Tools" data-category="image">
+            <div class="task-card-visual is-image" aria-hidden="true">
+              <div class="task-mock-window">
+                <div class="task-mock-dots"><span></span><span></span><span></span></div>
+                <div class="task-mock-body is-canvas">
+                  <div class="mock-crop-frame">
+                    <span class="mock-crop-dim">1200 × 800</span>
+                  </div>
+                  <div class="mock-tool-rail">
+                    <span></span><span class="is-active"></span><span></span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="task-card-body">
+              <span class="task-title">Image Tools</span>
+              <span class="task-summary">Resize, compress, crop, convert, rotate and optimize images.</span>
+              <span class="task-card-footer">
+                <span class="task-count-pill">10 tasks</span>
+                <svg class="task-arrow" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M6 14 14 6m0 0H7.5M14 6v6.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+            </div>
+          </a>
+
+          <a class="task-card" href="all-tasks.html?category=sheet" data-task="Spreadsheet Tools" data-category="sheet">
+            <div class="task-card-visual is-sheet" aria-hidden="true">
+              <div class="task-mock-window">
+                <div class="task-mock-dots"><span></span><span></span><span></span></div>
+                <div class="task-mock-body">
+                  <div class="mock-sheet-grid">
+                    <div class="mock-sheet-row is-head"><span></span><span></span><span></span></div>
+                    <div class="mock-sheet-row"><span></span><span></span><span></span></div>
+                    <div class="mock-sheet-row"><span></span><span></span><span></span></div>
+                  </div>
+                  <div class="task-mock-pill-row">
+                    <span class="mock-pill is-sheet">=SUM(B2:B14)</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="task-card-body">
+              <span class="task-title">Spreadsheet Tools</span>
+              <span class="task-summary">Calculations, formulas, data cleaning, formatting, analysis and workbook operations.</span>
+              <span class="task-card-footer">
+                <span class="task-count-pill">10 tasks</span>
+                <svg class="task-arrow" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M6 14 14 6m0 0H7.5M14 6v6.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+            </div>
+          </a>
+
+          <a class="task-card" href="all-tasks.html?category=csv" data-task="CSV & Data Tools" data-category="csv">
+            <div class="task-card-visual is-csv" aria-hidden="true">
+              <div class="task-mock-window">
+                <div class="task-mock-dots"><span></span><span></span><span></span></div>
+                <div class="task-mock-body">
+                  <div class="mock-csv-rows">
+                    <div class="mock-csv-row"><span>id</span><span>email</span><span>status</span></div>
+                    <div class="mock-csv-row is-muted"><span>01</span><span>ana@…</span><span>active</span></div>
+                  </div>
+                  <div class="task-mock-pill-row">
+                    <span class="mock-pill is-csv">Deduplicate · Filter</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="task-card-body">
+              <span class="task-title">CSV &amp; Data Tools</span>
+              <span class="task-summary">CSV conversion, filtering, sorting, duplicate removal and data transformation.</span>
+              <span class="task-card-footer">
+                <span class="task-count-pill">7 tasks</span>
+                <svg class="task-arrow" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M6 14 14 6m0 0H7.5M14 6v6.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+            </div>
+          </a>
+
+          <a class="task-card" href="all-tasks.html?category=doc" data-task="Word Tools" data-category="doc">
+            <div class="task-card-visual is-doc" aria-hidden="true">
+              <div class="task-mock-window">
+                <div class="task-mock-dots"><span></span><span></span><span></span></div>
+                <div class="task-mock-body">
+                  <div class="mock-doc-lines">
+                    <span class="mock-doc-title"></span>
+                    <span class="mock-doc-line"></span>
+                    <span class="mock-doc-line is-short"></span>
+                  </div>
+                  <div class="task-mock-pill-row">
+                    <span class="mock-pill is-doc">DOCX · Format · Extract</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="task-card-body">
+              <span class="task-title">Word Tools</span>
+              <span class="task-summary">Document conversion, formatting, splitting, merging and text extraction.</span>
+              <span class="task-card-footer">
+                <span class="task-count-pill">7 tasks</span>
+                <svg class="task-arrow" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M6 14 14 6m0 0H7.5M14 6v6.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+            </div>
+          </a>
+
+          <a class="task-card" href="all-tasks.html?category=ppt" data-task="PowerPoint Tools" data-category="ppt">
+            <div class="task-card-visual is-ppt" aria-hidden="true">
+              <div class="task-mock-window">
+                <div class="task-mock-dots"><span></span><span></span><span></span></div>
+                <div class="task-mock-body">
+                  <div class="mock-slides-row">
+                    <div class="mock-slide"><span></span><span></span></div>
+                    <div class="mock-slide is-active"><span></span><span></span></div>
+                  </div>
+                  <div class="task-mock-pill-row">
+                    <span class="mock-pill is-ppt">Slides · Export</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="task-card-body">
+              <span class="task-title">PowerPoint Tools</span>
+              <span class="task-summary">Presentation conversion, splitting, merging and slide exports.</span>
+              <span class="task-card-footer">
+                <span class="task-count-pill">4 tasks</span>
+                <svg class="task-arrow" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M6 14 14 6m0 0H7.5M14 6v6.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+            </div>
+          </a>
+
+          <a class="task-card" href="all-tasks.html?category=archive" data-task="Archive Tools" data-category="archive">
+            <div class="task-card-visual is-archive" aria-hidden="true">
+              <div class="task-mock-window">
+                <div class="task-mock-dots"><span></span><span></span><span></span></div>
+                <div class="task-mock-body">
+                  <div class="task-mock-file">
+                    <span class="mock-badge is-archive">ZIP</span>
+                    <span class="mock-bar is-long"></span>
+                  </div>
+                  <div class="task-mock-pill-row">
+                    <span class="mock-pill is-archive">Compress · Extract</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="task-card-body">
+              <span class="task-title">Archive Tools</span>
+              <span class="task-summary">Create archives, extract files and manage compressed folders.</span>
+              <span class="task-card-footer">
+                <span class="task-count-pill">4 tasks</span>
+                <svg class="task-arrow" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M6 14 14 6m0 0H7.5M14 6v6.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+            </div>
+          </a>
+
+          <a class="task-card" href="all-tasks.html?category=text" data-task="Text Tools" data-category="text">
+            <div class="task-card-visual is-text" aria-hidden="true">
+              <div class="task-mock-window">
+                <div class="task-mock-dots"><span></span><span></span><span></span></div>
+                <div class="task-mock-body">
+                  <div class="mock-doc-lines">
+                    <span class="mock-text-line"></span>
+                    <span class="mock-doc-line"></span>
+                    <span class="mock-doc-line is-short"></span>
+                  </div>
+                  <div class="task-mock-pill-row">
+                    <span class="mock-pill is-text">Clean · Transform</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="task-card-body">
+              <span class="task-title">Text Tools</span>
+              <span class="task-summary">Text cleanup, formatting and transformation.</span>
+              <span class="task-card-footer is-end">
+                <svg class="task-arrow" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M6 14 14 6m0 0H7.5M14 6v6.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+            </div>
+          </a>
         </div>
-        <p class="task-status" id="task-status" role="status" aria-live="polite" aria-atomic="true">Selecting a task only changes this page preview. File processing is not connected yet.</p>
+        <p class="task-status" id="task-status" role="status" aria-live="polite" aria-atomic="true"></p>
       </div>
     </section>
 
     <div class="lower-band">
       <div class="shell">
-        <section class="content-section categories-section" aria-labelledby="categories-title">
-          <div class="section-heading">
-            <div>
-              <p class="section-kicker">Made for everyday work</p>
-              <h2 id="categories-title">A few ways to work with files</h2>
-              <p>FileFlow is being shaped around the file types you use most.</p>
+        <section class="content-section workflow-promo-section" aria-labelledby="workflow-promo-title">
+          <div class="workflow-promo">
+            <div class="workflow-promo-visual" aria-hidden="true">
+              <div class="wp-frame">
+                <span class="wp-handle is-tl"></span>
+                <span class="wp-handle is-tr"></span>
+                <span class="wp-handle is-bl"></span>
+                <span class="wp-handle is-br"></span>
+              </div>
+              <div class="wp-cards">
+                <div class="wp-side-card is-left">
+                  <span class="wp-step-tag">Step 01</span>
+                  <div class="wp-mini-doc">
+                    <span class="wp-mini-badge is-pdf">PDF</span>
+                    <span class="wp-mini-line"></span>
+                    <span class="wp-mini-line is-short"></span>
+                  </div>
+                  <span class="wp-side-label">Input files</span>
+                </div>
+
+                <div class="wp-center-card">
+                  <span class="wp-center-tag">Docs Workflow</span>
+                  <div class="wp-pipeline">
+                    <div class="wp-node">
+                      <span class="wp-node-dot is-blue"></span>
+                      <span>Merge PDFs</span>
+                    </div>
+                    <span class="wp-connector"></span>
+                    <div class="wp-node">
+                      <span class="wp-node-dot is-violet"></span>
+                      <span>Compress</span>
+                    </div>
+                    <span class="wp-connector"></span>
+                    <div class="wp-node">
+                      <span class="wp-node-dot is-green"></span>
+                      <span>Add Numbers</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="wp-side-card is-right">
+                  <span class="wp-expand-icon">
+                    <svg viewBox="0 0 20 20" fill="none"><path d="M6 14 14 6m0 0H8m6 0v6M14 6l-3 3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </span>
+                  <span class="wp-step-tag">Output</span>
+                  <div class="wp-mini-doc">
+                    <span class="wp-mini-badge is-green">ZIP</span>
+                    <span class="wp-mini-line"></span>
+                  </div>
+                  <span class="wp-side-label">Final pack</span>
+                </div>
+              </div>
             </div>
-          </div>
-          <div class="category-grid">
-            <article class="category-item">
-              <span class="category-icon icon-pdf" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none"><path d="M6 3.5h8l4 4v13H6v-17Z" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/><path d="M14 4v4h4M9 13h6m-6 3h4" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>
-              </span>
-              <h3>PDF tools</h3>
-              <p>Compress, combine, and organize documents.</p>
-            </article>
-            <article class="category-item">
-              <span class="category-icon icon-image" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none"><rect x="3.5" y="4.5" width="17" height="15" rx="2" stroke="currentColor" stroke-width="1.55"/><circle cx="9" cy="9.5" r="1.5" stroke="currentColor" stroke-width="1.4"/><path d="m5.5 17 4.2-4 2.8 2 2.5-2.5 3.5 3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </span>
-              <h3>Photos &amp; images</h3>
-              <p>Resize and prepare pictures for their next use.</p>
-            </article>
-            <article class="category-item">
-              <span class="category-icon icon-sheet" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none"><rect x="4" y="3.5" width="16" height="17" rx="2" stroke="currentColor" stroke-width="1.55"/><path d="M4.5 8.5h15m-15 5h15M10 8.5V20m5-11.5V20" stroke="currentColor" stroke-width="1.35"/></svg>
-              </span>
-              <h3>Spreadsheets</h3>
-              <p>Make tables and data easier to work with.</p>
-            </article>
-            <article class="category-item">
-              <span class="category-icon icon-doc" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none"><path d="M6 3.5h8l4 4v13H6v-17Z" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/><path d="M14 4v4h4M9 12h6m-6 3h6m-6 3h4" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>
-              </span>
-              <h3>Documents</h3>
-              <p>Get everyday files ready for sharing and applications.</p>
-            </article>
+
+            <div class="workflow-promo-copy">
+              <h2 id="workflow-promo-title">Multi-step tasks made simple with Docs Workflow</h2>
+              <p>Chain PDF, Word, Excel, and image tools into one visual pipeline. Drop your files once, run every step in order, and get your final output faster.</p>
+              <a class="workflow-promo-cta" href="workflow.html">Go to Docs Workflow</a>
+            </div>
           </div>
         </section>
 
-        <section class="content-section how-section" aria-labelledby="how-title">
-          <div class="section-heading">
-            <div>
-              <p class="section-kicker">Simple by design</p>
-              <h2 id="how-title">How FileFlow will work</h2>
-              <p>This preview shows the first steps. Processing is not available yet.</p>
+        <section class="content-section pricing-banner-section" id="pricing" aria-labelledby="pricing-title">
+          <div class="pricing-banner">
+            <div class="pricing-banner-copy">
+              <h2 id="pricing-title">Simple ₹10 pricing, no subscriptions</h2>
+              <ul class="pricing-checklist">
+                <li>
+                  <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.6"/><path d="m6.8 10.2 2.1 2.1 4.4-4.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span>Pay ₹10 only per completed task — no monthly plans or lock-in</span>
+                </li>
+                <li>
+                  <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.6"/><path d="m6.8 10.2 2.1 2.1 4.4-4.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span>Full access to all 60 tools across PDF, Image, Excel, CSV, Word, PowerPoint, Archive &amp; Text</span>
+                </li>
+                <li>
+                  <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.6"/><path d="m6.8 10.2 2.1 2.1 4.4-4.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span>Run single tasks quickly or chain steps together in Docs Workflow</span>
+                </li>
+              </ul>
+              <a class="pricing-cta" href="all-tasks.html">
+                <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M3.5 14.5h13v1.75h-13V14.5Zm0-2.5L2.25 6.25l4.25 3L10 4.5l3.5 4.75 4.25-3L16.5 12h-13Z"/></svg>
+                Explore ₹10 tools
+              </a>
+            </div>
+
+            <div class="pricing-banner-visual" aria-hidden="true">
+              <div class="pb-outline-box"></div>
+              <div class="pb-coral-backing"></div>
+              <div class="pb-doc-card">
+                <div class="pb-doc-bar"></div>
+                <div class="pb-doc-header">
+                  <div>
+                    <span class="pb-doc-kicker">FileFlow Receipt</span>
+                    <strong class="pb-doc-title">Per-Task Pricing</strong>
+                  </div>
+                  <span class="pb-price-tag">₹10</span>
+                </div>
+                <div class="pb-doc-rows">
+                  <div class="pb-doc-row">
+                    <span>Compress PDF</span>
+                    <strong>₹10</strong>
+                  </div>
+                  <div class="pb-doc-row">
+                    <span>Photo Resizer</span>
+                    <strong>₹10</strong>
+                  </div>
+                  <div class="pb-doc-row">
+                    <span>Excel Cleaner</span>
+                    <strong>₹10</strong>
+                  </div>
+                </div>
+                <div class="pb-doc-footer">
+                  <span class="pb-paid-pill">Pay as you go</span>
+                </div>
+              </div>
+              <div class="pb-floating-badge">
+                <span>₹10</span>
+              </div>
+              <div class="pb-bottom-strip">
+                <span class="pb-crown-dot">
+                  <svg viewBox="0 0 20 20" fill="currentColor"><path d="M3.5 14.5h13v1.5h-13v-1.5Zm0-2.25L2.25 6.5l4.25 3L10 4.75l3.5 4.75 4.25-3-1.25 5.75h-13Z"/></svg>
+                </span>
+                <div>
+                  <strong>60 everyday tools</strong>
+                  <span>No subscription required</span>
+                </div>
+              </div>
             </div>
           </div>
-          <ol class="steps-list">
-            <li class="step-item">
-              <span class="step-number">01</span>
-              <div><h3>Choose a file</h3><p>Select it from your device. It stays in this page preview.</p></div>
-            </li>
-            <li class="step-item">
-              <span class="step-number">02</span>
-              <div><h3>Pick a task</h3><p>Explore the tools FileFlow is being designed to support.</p></div>
-            </li>
-            <li class="step-item">
-              <span class="step-number">03</span>
-              <div><h3>Processing is next</h3><p>Task setup, results, and downloads are not connected yet.</p></div>
-            </li>
-          </ol>
         </section>
 
-        <section class="content-section terms-section" aria-label="Pricing and file handling">
-          <article class="terms-panel pricing-panel">
-            <p class="section-kicker">Pricing</p>
-            <h2>Checkout isn’t available yet.</h2>
-            <p>Prices and payments have not been configured. No purchase or payment is offered from this page.</p>
-            <span class="terms-status"><span class="status-dot" aria-hidden="true"></span> Not configured</span>
-          </article>
-          <article class="terms-panel privacy-panel">
-            <p class="section-kicker">Your files</p>
-            <h2>Local selection, no upload.</h2>
-            <p>This preview only displays selected file names and sizes in your browser. It does not send files to a server or process their contents.</p>
-            <span class="terms-status"><span class="status-dot" aria-hidden="true"></span> Preview only</span>
-          </article>
-        </section>
-
-        <section class="content-section faq-section" id="faq" aria-labelledby="faq-title">
-          <div class="section-heading">
-            <div>
-              <p class="section-kicker">Good to know</p>
-              <h2 id="faq-title" tabindex="-1">Frequently asked questions</h2>
+        <section class="content-section trust-section" aria-labelledby="trust-title">
+          <div class="trust-inner">
+            <h2 id="trust-title">A file workspace built for speed and privacy</h2>
+            <p class="trust-copy">FileFlow brings 60 essential PDF, image, spreadsheet, and document tools into one clean workspace so you can finish everyday tasks efficiently while keeping your files secure.</p>
+            <div class="trust-badges" aria-label="Workspace highlights">
+              <div class="trust-badge">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M7 10V7.5a5 5 0 0 1 10 0V10m-11 0h12a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 18 21H6a1.5 1.5 0 0 1-1.5-1.5v-8A1.5 1.5 0 0 1 6 10Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m9.75 15.5 1.5 1.5 3-3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <div class="trust-badge-text">
+                  <strong>SECURE</strong>
+                  <span>PRIVATE PROCESSING</span>
+                </div>
+              </div>
+              <div class="trust-badge">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="1.7"/><path d="M9 9.5h6M9 12h4.5c1.1 0 1.75-.65 1.75-1.5S14.6 9.5 13.5 9.5M9 12l4.5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <div class="trust-badge-text">
+                  <strong>₹10 FLAT</strong>
+                  <span>PAY PER TASK</span>
+                </div>
+              </div>
+              <div class="trust-badge">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5" stroke="currentColor" stroke-width="1.7"/><rect x="13" y="4" width="7" height="7" rx="1.5" stroke="currentColor" stroke-width="1.7"/><rect x="4" y="13" width="7" height="7" rx="1.5" stroke="currentColor" stroke-width="1.7"/><rect x="13" y="13" width="7" height="7" rx="1.5" stroke="currentColor" stroke-width="1.7"/></svg>
+                <div class="trust-badge-text">
+                  <strong>60 TOOLS</strong>
+                  <span>8 CATEGORIES</span>
+                </div>
+              </div>
             </div>
-          </div>
-          <div class="faq-list">
-            <details class="faq-item">
-              <summary>Are my files uploaded when I select them?</summary>
-              <p>No. File selection stays in this page preview. The page lists file names and sizes; it does not send or process file contents.</p>
-            </details>
-            <details class="faq-item">
-              <summary>Can I run a task or download a result?</summary>
-              <p>Not yet. Processing, task setup, and downloads are not connected to this homepage.</p>
-            </details>
-            <details class="faq-item">
-              <summary>How much does FileFlow cost?</summary>
-              <p>Pricing and checkout have not been configured, so this page does not offer a price or take payments.</p>
-            </details>
-            <details class="faq-item">
-              <summary>Which file types can I select here?</summary>
-              <p>The local preview accepts PDF, DOC, DOCX, XLS, XLSX, CSV, JPG, PNG, and WebP files up to 20 MB each. This browser-side check is for usability only.</p>
-            </details>
           </div>
         </section>
       </div>

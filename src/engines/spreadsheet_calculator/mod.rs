@@ -1,7 +1,9 @@
 mod categorical;
 mod conditional;
 mod formula;
+pub mod foundation;
 mod mathematical;
+mod output;
 mod reader;
 mod statistical;
 mod validation;
@@ -14,9 +16,15 @@ pub use conditional::{
 };
 pub use formula::{FormulaCall, FormulaExpr, FormulaResult, FormulaValue};
 pub use mathematical::{
-    AggregateMetric, AggregateResult, InvalidValuePolicy, MissingValuePolicy, NumericPolicy,
-    PairwiseMetric, RankOrder,
+    AggregateMetric, AggregateResult, DivisionByZeroPolicy, InvalidValuePolicy,
+    MathematicalOperation, MathematicalRequest, MissingValuePolicy, NumericPolicy, PairwiseMetric,
+    RankOrder,
 };
+pub(crate) use mathematical::execute_mathematical;
+pub use mathematical::execute_mathematical_on_input;
+pub(crate) use output::{build_output_table, read_preview, write_output};
+pub use output::{OutputConfig, OutputFormat, OutputMode};
+pub use reader::InputFormat;
 pub use statistical::{
     CorrelationResult, Frequency, Outlier, OutlierMethod, Percentile, StatisticsSummary,
 };
@@ -24,16 +32,19 @@ pub use validation::{ColumnSelector, HeaderInspection, HeaderIssue};
 
 use std::{path::PathBuf, sync::Arc};
 
+use crate::engines::tabular::{CellValue, Table};
 use crate::error::AppError;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::sync::Semaphore;
 
 use self::{
     mathematical::{aggregate, pairwise, rank, running_total, weighted_average},
-    reader::{read_input, InputFormat},
+    reader::read_input,
     validation::{inspect_headers, resolve_column},
 };
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CalculationConfig {
     pub worksheet: Option<String>,
     pub has_headers: bool,
@@ -41,7 +52,8 @@ pub struct CalculationConfig {
     pub operation: CalculationOperation,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
 pub enum CalculationOperation {
     Aggregate {
         metric: AggregateMetric,
@@ -108,7 +120,8 @@ pub enum CalculationOperation {
     },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum CalculationValues {
     Scalar(Option<f64>),
     Rows(Vec<Option<f64>>),
@@ -120,7 +133,7 @@ pub enum CalculationValues {
     Formula(FormulaResult),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CalculationOutput {
     pub operation: &'static str,
     pub worksheet: String,
@@ -129,6 +142,328 @@ pub struct CalculationOutput {
     pub values: CalculationValues,
     pub header_issues: Vec<HeaderIssue>,
     pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SpreadsheetMetadata {
+    pub format: InputFormat,
+    pub worksheets: Vec<WorksheetMetadata>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorksheetMetadata {
+    pub name: String,
+    pub data_rows: usize,
+    pub columns: Vec<ColumnMetadata>,
+    pub header_issues: Vec<HeaderIssue>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnMetadata {
+    pub index: usize,
+    pub header: Option<String>,
+    pub inferred_type: InferredCellType,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InferredCellType {
+    Empty,
+    Text,
+    Number,
+    Boolean,
+    Mixed,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PreviewPage {
+    pub worksheet: String,
+    pub data_rows: usize,
+    pub offset: usize,
+    pub limit: usize,
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<Value>>,
+}
+
+impl Default for CalculationConfig {
+    fn default() -> Self {
+        Self {
+            worksheet: None,
+            has_headers: true,
+            numeric_policy: NumericPolicy::default(),
+            operation: CalculationOperation::Aggregate {
+                metric: AggregateMetric::Sum,
+                column: ColumnSelector::Index(1),
+            },
+        }
+    }
+}
+
+pub async fn inspect_file(
+    path: PathBuf,
+    format: InputFormat,
+    concurrency: Arc<Semaphore>,
+) -> Result<SpreadsheetMetadata, AppError> {
+    run_blocking_limited(concurrency, move || {
+        let input = read_input(&path, format)?;
+        let worksheets = input
+            .worksheets
+            .iter()
+            .map(|worksheet| worksheet_metadata(&worksheet.table, &worksheet.name, true))
+            .collect();
+        Ok(SpreadsheetMetadata {
+            format: input.format,
+            worksheets,
+        })
+    })
+    .await
+}
+
+pub async fn preview_file(
+    path: PathBuf,
+    format: InputFormat,
+    worksheet_name: String,
+    has_headers: bool,
+    offset: usize,
+    limit: usize,
+    concurrency: Arc<Semaphore>,
+) -> Result<PreviewPage, AppError> {
+    if limit == 0 || limit > 500 {
+        return Err(invalid_request("limit", "must be between 1 and 500"));
+    }
+    run_blocking_limited(concurrency, move || {
+        let input = read_input(&path, format)?;
+        let worksheet = input
+            .worksheets
+            .iter()
+            .find(|worksheet| worksheet.name == worksheet_name)
+            .ok_or_else(|| invalid_request("worksheet", "worksheet was not found"))?;
+        preview_table(
+            &worksheet.table,
+            &worksheet.name,
+            has_headers,
+            offset,
+            limit,
+        )
+    })
+    .await
+}
+
+pub async fn preview_file_with_search(
+    path: PathBuf,
+    format: InputFormat,
+    worksheet_name: String,
+    has_headers: bool,
+    offset: usize,
+    limit: usize,
+    search: Option<&str>,
+    concurrency: Arc<Semaphore>,
+) -> Result<PreviewPage, AppError> {
+    let Some(needle) = search else {
+        return preview_file(
+            path,
+            format,
+            worksheet_name,
+            has_headers,
+            offset,
+            limit,
+            concurrency,
+        )
+        .await;
+    };
+    if needle.chars().count() > 256 {
+        return Err(invalid_request(
+            "search",
+            "must contain at most 256 characters",
+        ));
+    }
+    if limit == 0 || limit > 500 {
+        return Err(invalid_request("limit", "must be between 1 and 500"));
+    }
+    let needle = needle.to_lowercase();
+    run_blocking_limited(concurrency, move || {
+        let input = read_input(&path, format)?;
+        let worksheet = input
+            .worksheets
+            .iter()
+            .find(|worksheet| worksheet.name == worksheet_name)
+            .ok_or_else(|| invalid_request("worksheet", "worksheet was not found"))?;
+        let first_data_row = usize::from(has_headers && !worksheet.table.rows.is_empty());
+        let mut rows = Vec::new();
+        if has_headers {
+            if let Some(header) = worksheet.table.rows.first() {
+                rows.push(header.clone());
+            }
+        }
+        rows.extend(
+            worksheet
+                .table
+                .rows
+                .iter()
+                .skip(first_data_row)
+                .filter(|row| {
+                    row.iter()
+                        .any(|cell| cell.as_text().to_lowercase().contains(&needle))
+                })
+                .cloned(),
+        );
+        let filtered = Table::new("spreadsheet.calculator", rows)?;
+        preview_table(&filtered, &worksheet.name, has_headers, offset, limit)
+    })
+    .await
+}
+
+pub async fn write_calculation_result_file(
+    input_path: PathBuf,
+    output_path: PathBuf,
+    format: InputFormat,
+    has_headers: bool,
+    result: CalculationOutput,
+    config: OutputConfig,
+    concurrency: Arc<Semaphore>,
+) -> Result<(), AppError> {
+    run_blocking_limited(concurrency, move || {
+        let input = read_input(&input_path, format)?;
+        let worksheet = input
+            .worksheets
+            .iter()
+            .find(|worksheet| worksheet.name == result.worksheet)
+            .ok_or_else(|| invalid_request("worksheet", "worksheet was not found"))?;
+        let table = build_output_table(&worksheet.table, has_headers, &result, &config)?;
+        write_output(&output_path, &result.worksheet, &table, config.format)
+    })
+    .await
+}
+
+pub async fn preview_result_file(
+    path: PathBuf,
+    format: OutputFormat,
+    worksheet_name: String,
+    offset: usize,
+    limit: usize,
+    concurrency: Arc<Semaphore>,
+) -> Result<PreviewPage, AppError> {
+    run_blocking_limited(concurrency, move || {
+        let table = read_preview(&path, format)?;
+        preview_table(&table, &worksheet_name, true, offset, limit)
+    })
+    .await
+}
+
+pub(crate) fn preview_table(
+    table: &Table,
+    worksheet: &str,
+    has_headers: bool,
+    offset: usize,
+    limit: usize,
+) -> Result<PreviewPage, AppError> {
+    if limit == 0 || limit > 500 {
+        return Err(invalid_request("limit", "must be between 1 and 500"));
+    }
+    let first_data_row = usize::from(has_headers && !table.rows.is_empty());
+    let data_rows = table.rows.len().saturating_sub(first_data_row);
+    if offset > data_rows {
+        return Err(invalid_request("offset", "must not exceed the row count"));
+    }
+    let columns = (0..table.width())
+        .map(|index| {
+            if has_headers && !table.rows.is_empty() {
+                table.rows[0][index].as_text()
+            } else {
+                format!("Column {}", index + 1)
+            }
+        })
+        .collect();
+    let rows = table.rows[first_data_row + offset..]
+        .iter()
+        .take(limit)
+        .map(|row| row.iter().map(cell_json).collect())
+        .collect();
+    Ok(PreviewPage {
+        worksheet: worksheet.to_owned(),
+        data_rows,
+        offset,
+        limit,
+        columns,
+        rows,
+    })
+}
+
+async fn run_blocking_limited<T: Send + 'static>(
+    concurrency: Arc<Semaphore>,
+    operation: impl FnOnce() -> Result<T, AppError> + Send + 'static,
+) -> Result<T, AppError> {
+    let permit = concurrency
+        .acquire_owned()
+        .await
+        .map_err(|error| processing_error(error.to_string()))?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        operation()
+    })
+    .await
+    .map_err(|error| processing_error(error.to_string()))?
+}
+
+fn worksheet_metadata(table: &Table, name: &str, has_headers: bool) -> WorksheetMetadata {
+    let first_data_row = usize::from(has_headers && !table.rows.is_empty());
+    let columns = (0..table.width())
+        .map(|index| {
+            let header = has_headers
+                .then(|| table.rows.first().map(|row| row[index].as_text()))
+                .flatten()
+                .filter(|header| !header.trim().is_empty());
+            let inferred_type = infer_column_type(table, index, first_data_row);
+            ColumnMetadata {
+                index: index + 1,
+                header,
+                inferred_type,
+            }
+        })
+        .collect();
+    WorksheetMetadata {
+        name: name.to_owned(),
+        data_rows: table.rows.len().saturating_sub(first_data_row),
+        columns,
+        header_issues: inspect_headers(table, has_headers).issues,
+    }
+}
+
+fn infer_column_type(table: &Table, column: usize, first_data_row: usize) -> InferredCellType {
+    let mut found = None;
+    for row in table.rows.iter().skip(first_data_row) {
+        let current = match &row[column] {
+            CellValue::Empty => continue,
+            CellValue::Integer(_) | CellValue::Number(_) => InferredCellType::Number,
+            CellValue::Boolean(_) => InferredCellType::Boolean,
+            CellValue::Text(value) => {
+                if value.trim().parse::<f64>().is_ok_and(f64::is_finite) {
+                    InferredCellType::Number
+                } else {
+                    InferredCellType::Text
+                }
+            }
+        };
+        match found {
+            None => found = Some(current),
+            Some(existing) if existing == current => {}
+            Some(_) => return InferredCellType::Mixed,
+        }
+    }
+    found.unwrap_or(InferredCellType::Empty)
+}
+
+fn cell_json(cell: &CellValue) -> Value {
+    match cell {
+        CellValue::Empty => Value::Null,
+        CellValue::Text(value) => Value::String(value.clone()),
+        CellValue::Integer(value) => Value::from(*value),
+        CellValue::Number(value) if value.is_finite() => {
+            serde_json::Number::from_f64(*value).map_or(Value::Null, Value::Number)
+        }
+        CellValue::Number(_) => Value::Null,
+        CellValue::Boolean(value) => Value::Bool(*value),
+    }
 }
 
 pub async fn calculate_file(
@@ -166,12 +501,65 @@ pub async fn calculate_file(
     .map_err(|error| processing_error(error.to_string()))?
 }
 
+pub async fn calculate_and_write_file(
+    path: PathBuf,
+    file_name: String,
+    output_path: PathBuf,
+    max_file_size_bytes: u64,
+    concurrency: Arc<Semaphore>,
+    config: CalculationConfig,
+    output_config: OutputConfig,
+) -> Result<CalculationOutput, AppError> {
+    let permit = concurrency
+        .acquire_owned()
+        .await
+        .map_err(|error| processing_error(error.to_string()))?;
+    let policy = crate::validation::FileValidationPolicy {
+        max_file_size_bytes,
+        allowed_formats: vec![
+            crate::validation::FileFormat::Csv,
+            crate::validation::FileFormat::Xls,
+            crate::validation::FileFormat::Xlsx,
+        ],
+    };
+    let validated = crate::validation::validate_file(&path, &file_name, &policy).await?;
+    let format = input_format(validated.format)?;
+
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let input = read_input(&path, format)?;
+        let (worksheet, result) = calculate_loaded_input(&input, &config)?;
+        let result_table = build_output_table(
+            &worksheet.table,
+            config.has_headers,
+            &result,
+            &output_config,
+        )?;
+        write_output(
+            &output_path,
+            &worksheet.name,
+            &result_table,
+            output_config.format,
+        )?;
+        Ok(result)
+    })
+    .await
+    .map_err(|error| processing_error(error.to_string()))?
+}
+
 fn calculate_validated_file(
     path: &std::path::Path,
     format: InputFormat,
     config: &CalculationConfig,
 ) -> Result<CalculationOutput, AppError> {
     let input = read_input(path, format)?;
+    calculate_loaded_input(&input, config).map(|(_, output)| output)
+}
+
+fn calculate_loaded_input<'a>(
+    input: &'a reader::SpreadsheetInput,
+    config: &CalculationConfig,
+) -> Result<(&'a reader::Worksheet, CalculationOutput), AppError> {
     let worksheet = match &config.worksheet {
         Some(name) => input
             .worksheets
@@ -487,15 +875,27 @@ fn calculate_validated_file(
         }
     };
 
-    Ok(CalculationOutput {
-        operation: result.0,
-        worksheet: worksheet.name.clone(),
-        input_rows,
-        processed_rows: result.1,
-        values: result.2,
-        header_issues: header_issues.issues,
-        warnings,
-    })
+    Ok((
+        worksheet,
+        CalculationOutput {
+            operation: result.0,
+            worksheet: worksheet.name.clone(),
+            input_rows,
+            processed_rows: result.1,
+            values: result.2,
+            header_issues: header_issues.issues,
+            warnings,
+        },
+    ))
+}
+
+fn input_format(format: crate::validation::FileFormat) -> Result<InputFormat, AppError> {
+    match format {
+        crate::validation::FileFormat::Csv => Ok(InputFormat::Csv),
+        crate::validation::FileFormat::Xls => Ok(InputFormat::Xls),
+        crate::validation::FileFormat::Xlsx => Ok(InputFormat::Xlsx),
+        _ => Err(invalid_request("file", "format is not supported")),
+    }
 }
 
 fn column_values(

@@ -5,11 +5,12 @@ configuration, errors, processing types, the processor contract, and the task
 registry independent from the Axum HTTP layer. The same `Processor` interface
 can be called by task handlers or a future workflow engine.
 
-The HTTP surface currently contains only `GET /health`; processing is not
-exposed through HTTP yet. On startup, the backend registers 60 processors
-into the central `TaskRegistry`, using the configured maximum file size. The
-current total is 60: 15 PDF, 10 image, 10 spreadsheet, 7 CSV, 7 Word, 4
-PowerPoint, 4 archive, and 3 text tasks.
+The HTTP surface exposes `GET /health` and the spreadsheet calculator API
+described below. The processor registry remains independent of HTTP. On
+startup, the backend registers 60 processors into the central `TaskRegistry`,
+using the configured maximum file size. The current total is 60: 15 PDF, 10
+image, 10 spreadsheet, 7 CSV, 7 Word, 4 PowerPoint, 4 archive, and 3 text
+tasks.
 
 The PDF tasks cover compression, merging, splitting, page extraction/deletion/
 rotation/reordering, page numbers, watermarks, metadata removal, PDF-to-PNG,
@@ -124,6 +125,151 @@ are checked for a UTF-8 text sample. XLS/XLSX extensions and signatures are
 also checked; workbook and Office package parsers validate file structure
 before processing.
 
+## Spreadsheet calculator API
+
+The calculator reuses the shared CSV/table reader and existing XLS/XLSX
+workbook reader/writer. Supported uploads are `.csv`, `.xls`, and `.xlsx`.
+CSV is exposed as worksheet `Sheet1`. Excel date cells are represented as
+text by the shared table reader; numeric CSV fields are parsed as numbers only
+when an operation requires numeric input. The original upload is never
+modified.
+
+All processing is dispatched through `spawn_blocking` and a shared
+spreadsheet semaphore. The API applies the configured upload-size limit, the
+shared table limits (100,000 rows, 2,000 columns, 500,000 cells), a 1 MiB CSV
+field limit, a 100 MiB output limit, a preview maximum of 500 rows, and a
+maximum of 256 active upload/result artifacts. At most four uploads stream
+concurrently. Processing uses the existing bounded worker pattern and does
+not include workbook contents in logs or large result JSON responses.
+
+### Endpoints
+
+| Method and path | Request | Success |
+| --- | --- | --- |
+| `POST /api/spreadsheet/uploads` | Multipart form with exactly one `file` field | `201`; upload ID, worksheet/column metadata, byte size, expiration |
+| `POST /api/spreadsheet/uploads/{upload_id}/preview` | JSON: optional `worksheet`, `has_headers` (default `true`), `offset` (default `0`), `limit` (default `50`) | `200`; one paginated preview |
+| `POST /api/spreadsheet/calculations` | JSON described below | `201`; calculation, warnings, preview, result ID and URLs |
+| `GET /api/spreadsheet/results/{result_id}/preview?offset=0&limit=50` | Pagination query; limit 1–500 | `200`; one paginated result preview |
+| `GET /api/spreadsheet/results/{result_id}/download` | No body | `200`; streamed CSV or XLSX download |
+
+Example upload response:
+
+```json
+{
+  "upload_id": "opaque-random-id",
+  "file_name": "sales.csv",
+  "format": "csv",
+  "size_bytes": 48,
+  "worksheets": [
+    {
+      "name": "Sheet1",
+      "data_rows": 2,
+      "columns": [
+        { "index": 1, "header": "department", "inferred_type": "text" },
+        { "index": 2, "header": "amount", "inferred_type": "text" }
+      ],
+      "header_issues": []
+    }
+  ],
+  "expires_at_unix": 1730000000
+}
+```
+
+Calculation configuration uses a tagged operation object and one-based column
+selectors. Select columns by `{ "kind": "index", "value": 2 }` or by exact,
+unambiguous header with `{ "kind": "name", "value": "amount" }`. Example:
+
+```json
+{
+  "upload_id": "opaque-random-id",
+  "config": {
+    "worksheet": "Sheet1",
+    "has_headers": true,
+    "numeric_policy": { "missing": "skip", "invalid": "error" },
+    "operation": {
+      "operation": "aggregate",
+      "metric": "sum",
+      "column": { "kind": "name", "value": "amount" }
+    }
+  },
+  "output": {
+    "mode": "summary",
+    "format": "xlsx",
+    "preview_limit": 50,
+    "numeric_precision": 2
+  }
+}
+```
+
+The successful calculation response includes `result_id`, operation and
+worksheet names, input/processed row counts, `calculation.values`,
+`header_issues`, `warnings`, `processing_ms`, a bounded `preview`, `preview_url`,
+`download_url`, and `expires_at_unix`. Result preview pagination avoids
+returning a full output workbook in JSON. Row-wise values and category groups
+are summarized by their row/group counts in `calculation.values`; retrieve
+their actual values using the preview endpoint or downloaded output. Large
+statistical frequency/outlier/percentile details are written to the output
+file, while the JSON summary includes their counts.
+
+### Operation and value behavior
+
+`aggregate` supports sum, average, minimum, maximum, numeric/non-empty counts,
+population/sample variance, and population/sample standard deviation.
+`pairwise` supports difference, multiplication, division, and percentage
+(left divided by right, times 100). Row operations include running total,
+competition ranking (ties share the first rank), weighted average, conditional
+aggregate/count/rank, and percentage by condition. Predicates support equals,
+not-equals, ordered comparisons, contains/starts-with/ends-with, and empty
+checks; nested condition groups support AND/OR.
+
+Categorical operations support grouped count/sum/average/min/max/frequency,
+unique-category count, missing-category handling, rare-category detection,
+explicit mappings, optional case-insensitive normalization, and deterministic
+integer encoding. Categories retain their original values unless mappings or
+normalization are configured. Statistical summary includes median, modes,
+quartiles, requested percentiles, population/sample variance and standard
+deviation, min/max, and Tukey 1.5×IQR outliers. Percentiles use linear
+interpolation at `(p / 100) * (n - 1)` (Type 7), with requested percentile
+values from 0 through 100 (up to 1,000 per request). Pearson correlation uses
+pairwise complete observations and is unavailable for insufficient or constant data.
+Unavailable statistics are represented as `null`; empty/invalid values follow
+the configured `numeric_policy`.
+
+The safe formula builder accepts a typed JSON expression tree only; it does not
+parse or execute arbitrary formula strings. Its allow-listed functions are
+SUM, AVERAGE, MIN, MAX, COUNT, IF, COUNTIF, SUMIF, ROUND, and ABS. References
+are validated against worksheet columns and data rows. Formula results are
+written as calculated cell values, not workbook formulas.
+
+`output.mode` is `summary`, `grouped`, or `transformed`. Grouped output applies
+to category analysis; transformed output applies to row-wise operations and
+preserves input rows/cells while adding the result column. Numeric output is
+rounded at the requested precision (0–15 decimal places), with ties rounded
+away from zero; internal calculations retain full precision. Missing numeric
+values are skipped by default, while nonnumeric values error by default;
+both policies are configurable. CSV output prefixes formula-leading text with
+an apostrophe, and XLSX string values are emitted as explicit text cells.
+
+### Errors and file lifecycle
+
+Errors use `{ "error": { "code": "...", "message": "...", "field": null } }`.
+Unsupported extensions return `415 unsupported_file_format`; oversized
+uploads return `413 file_too_large`; invalid parameters/configuration return
+`422 invalid_parameters`; invalid file content returns `422
+invalid_file_content` (including malformed CSV/XLS/XLSX input); malformed
+request bodies return `400 bad_request`;
+missing/expired artifacts return `404 not_found`; unexpected server failures
+return `500 internal_error`.
+
+Artifacts are stored in a private, randomly named OS temporary directory,
+with server-generated opaque IDs and no client-controlled paths. They expire
+after 30 minutes and are removed when they expire on a later store access or
+when the application store shuts down. This is in-memory, single-process
+storage: artifacts do not survive restart, expiry cleanup is lazy, IDs act as
+bearer capabilities, and the API has no authentication/ownership model yet.
+Deployments must not expose this API to untrusted users until authentication,
+per-user authorization, and durable/shared storage are added.
+
 ## Run locally
 
 ```powershell
@@ -132,3 +278,13 @@ cargo run
 
 The server binds to `127.0.0.1:3000` by default. Override the address with
 `FILEWORK_BIND_ADDR`, for example `127.0.0.1:8080`.
+
+## General HTTP API
+
+The complete application-state, file, task, calculator, and result API is
+documented separately in `docs/api/HTTP_API.md`, with an OpenAPI 3.0 summary in
+`docs/api/openapi.json`. It adds `/ready`, `/api/files/*`, `/api/tasks/*`,
+`/api/spreadsheet/{file_id}/{metadata,preview,calculate}`, and
+`/api/results/*` on top of the spreadsheet calculator endpoints above. All of
+these handlers share one `AppState`: the same `TaskRegistry`, configuration,
+`FileStore`, and concurrency semaphores created at startup.

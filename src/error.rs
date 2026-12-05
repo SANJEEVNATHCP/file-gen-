@@ -11,6 +11,7 @@ pub enum AppError {
     UnsupportedFileFormat { extension: String },
     FileTooLarge { size_bytes: u64, max_bytes: u64 },
     FileFormatMismatch { expected_format: String },
+    InvalidFileContent,
     InvalidTextFile,
     FileAccess { detail: String },
     InvalidParameters { parameter: String, detail: String },
@@ -46,6 +47,7 @@ impl fmt::Display for AppError {
             Self::FileFormatMismatch { expected_format } => {
                 write!(formatter, "file content does not match {expected_format}")
             }
+            Self::InvalidFileContent => write!(formatter, "file content could not be parsed"),
             Self::InvalidTextFile => {
                 write!(
                     formatter,

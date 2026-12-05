@@ -147,7 +147,10 @@
   const mobileMenu = document.getElementById("mobile-menu");
   const mobileMenuClose = document.getElementById("mobile-menu-close");
 
-  let activeCategory = "all";
+  const requestedCategory = new URLSearchParams(window.location.search).get("category");
+  let activeCategory = categories.some((category) => category.id === requestedCategory)
+    ? requestedCategory
+    : "all";
   let searchQuery = "";
   let selectedTaskId = null;
 
@@ -253,21 +256,7 @@
     desc.className = "catalog-card-desc";
     desc.textContent = task.desc;
 
-    const foot = document.createElement("div");
-    foot.className = "catalog-card-foot";
-
-    const code = document.createElement("code");
-    code.className = "processor-id";
-    code.textContent = task.id;
-
-    const action = document.createElement("span");
-    action.className = "catalog-card-action";
-    action.innerHTML = selectedTaskId === task.id
-      ? 'Selected <span aria-hidden="true">✓</span>'
-      : 'Preview <span aria-hidden="true">→</span>';
-
-    foot.append(code, action);
-    card.append(top, title, desc, foot);
+    card.append(top, title, desc);
     return card;
   }
 
@@ -368,9 +357,11 @@
     const wasSelected = selectedTaskId === processorId;
     selectedTaskId = wasSelected ? null : processorId;
     renderCatalog();
-    catalogStatusEl.textContent = wasSelected
-      ? "Task selection cleared. Processing is not connected yet."
-      : `${taskName} (${processorId}) selected. Task setup and processing are unavailable in this frontend preview.`;
+    if (catalogStatusEl) {
+      catalogStatusEl.textContent = wasSelected
+        ? "Task selection cleared. Processing is not connected yet."
+        : `${taskName} (${processorId}) selected. Task setup and processing are unavailable in this frontend preview.`;
+    }
   });
 
   renderFilterPills();

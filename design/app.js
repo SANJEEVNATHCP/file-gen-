@@ -8,7 +8,6 @@
   const fileList = document.getElementById("file-list");
   const fileCount = document.getElementById("file-count");
   const fileMessage = document.getElementById("file-message");
-  const browseTasksButton = document.getElementById("browse-tasks-button");
   const taskStatus = document.getElementById("task-status");
   const taskCards = Array.from(document.querySelectorAll(".task-card"));
   const mobileNavToggle = document.getElementById("mobile-nav-toggle");
@@ -156,61 +155,52 @@
     fileInput.click();
   }
 
-  dropzone.addEventListener("click", openFilePicker);
-  dropzone.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      openFilePicker();
+  if (dropzone && fileInput && fileList) {
+    dropzone.addEventListener("click", openFilePicker);
+    dropzone.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        openFilePicker();
+      }
+    });
+
+    if (heroChooseFiles) {
+      heroChooseFiles.addEventListener("click", openFilePicker);
     }
-  });
 
-  if (heroChooseFiles) {
-    heroChooseFiles.addEventListener("click", openFilePicker);
+    fileInput.addEventListener("change", () => {
+      addFiles(fileInput.files || []);
+      fileInput.value = "";
+    });
+
+    ["dragenter", "dragover"].forEach((eventName) => {
+      dropzone.addEventListener(eventName, (event) => {
+        event.preventDefault();
+        dropzone.classList.add("is-dragging");
+      });
+    });
+
+    ["dragleave", "drop"].forEach((eventName) => {
+      dropzone.addEventListener(eventName, (event) => {
+        event.preventDefault();
+        dropzone.classList.remove("is-dragging");
+      });
+    });
+
+    dropzone.addEventListener("drop", (event) => {
+      if (event.dataTransfer && event.dataTransfer.files) addFiles(event.dataTransfer.files);
+    });
+
+    fileList.addEventListener("click", (event) => {
+      const removeButton = event.target.closest(".remove-button");
+      if (!removeButton) return;
+      const index = files.findIndex(({ id }) => String(id) === removeButton.dataset.fileId);
+      if (index < 0) return;
+      const [removed] = files.splice(index, 1);
+      renderFiles();
+      setFileMessage(`${removed.file.name} removed from the local preview.`);
+    });
   }
-
-  fileInput.addEventListener("change", () => {
-    addFiles(fileInput.files || []);
-    fileInput.value = "";
-  });
-
-  ["dragenter", "dragover"].forEach((eventName) => {
-    dropzone.addEventListener(eventName, (event) => {
-      event.preventDefault();
-      dropzone.classList.add("is-dragging");
-    });
-  });
-
-  ["dragleave", "drop"].forEach((eventName) => {
-    dropzone.addEventListener(eventName, (event) => {
-      event.preventDefault();
-      dropzone.classList.remove("is-dragging");
-    });
-  });
-
-  dropzone.addEventListener("drop", (event) => {
-    if (event.dataTransfer && event.dataTransfer.files) addFiles(event.dataTransfer.files);
-  });
-
-  fileList.addEventListener("click", (event) => {
-    const removeButton = event.target.closest(".remove-button");
-    if (!removeButton) return;
-    const index = files.findIndex(({ id }) => String(id) === removeButton.dataset.fileId);
-    if (index < 0) return;
-    const [removed] = files.splice(index, 1);
-    renderFiles();
-    setFileMessage(`${removed.file.name} removed from the local preview.`);
-  });
-
-  browseTasksButton.addEventListener("click", () => {
-    const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
-    document.getElementById("popular-tasks").scrollIntoView({ behavior, block: "start" });
-    const selectedCard = taskCards.find((card) => card.getAttribute("aria-pressed") === "true");
-    const destination = selectedCard || taskCards[0];
-    if (destination) destination.focus({ preventScroll: true });
-    taskStatus.textContent = files.length
-      ? `${files.length} local file${files.length === 1 ? " is" : "s are"} listed above. Choose a task to mark it in this preview; processing remains unavailable.`
-      : "Choose a task to mark it in this preview. Processing remains unavailable.";
-  });
 
   taskCards.forEach((card) => {
     card.addEventListener("click", () => {

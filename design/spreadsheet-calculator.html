@@ -104,11 +104,14 @@
               <h2 id="sc-meta-heading">Workbook Metadata</h2>
               <p class="sc-card-sub">Actual worksheet structure and detected column types from the backend.</p>
             </div>
-            <div class="sc-worksheet-picker" id="sc-worksheet-wrap">
-              <label for="sc-worksheet-select">Worksheet</label>
-              <select id="sc-worksheet-select" disabled>
-                <option value="">No workbook loaded</option>
-              </select>
+            <div class="sc-card-head-actions">
+              <div class="sc-worksheet-picker" id="sc-worksheet-wrap">
+                <label for="sc-worksheet-select">Worksheet</label>
+                <select id="sc-worksheet-select" disabled>
+                  <option value="">No workbook loaded</option>
+                </select>
+              </div>
+              <button class="sc-btn-sm sc-collapse-btn" type="button" aria-expanded="true" data-collapse-target="sc-metadata-card">Toggle</button>
             </div>
           </div>
 
@@ -130,6 +133,7 @@
               <label class="sc-preview-search" for="sc-preview-search">
                 <input id="sc-preview-search" type="search" placeholder="Search preview rows..." disabled aria-label="Search preview rows">
               </label>
+              <button class="sc-btn-sm sc-collapse-btn" type="button" aria-expanded="true" data-collapse-target="sc-preview-card">Toggle</button>
             </div>
           </div>
 
@@ -171,15 +175,381 @@
               <h2 id="sc-calc-heading">Calculation Setup</h2>
               <p class="sc-card-sub">Choose a calculation category and configure parameters (Stages 5–7).</p>
             </div>
+            <button class="sc-btn-sm sc-collapse-btn" type="button" aria-expanded="true" data-collapse-target="sc-calc-card">Toggle</button>
           </div>
-          <div class="sc-category-tabs" role="tablist" aria-label="Calculation categories">
+          <div class="sc-category-tabs is-five" role="tablist" aria-label="Calculation categories">
             <button class="sc-cat-tab" type="button" role="tab" aria-selected="true" data-sc-cat="mathematical">Mathematical</button>
             <button class="sc-cat-tab" type="button" role="tab" aria-selected="false" data-sc-cat="conditional">Conditional</button>
             <button class="sc-cat-tab" type="button" role="tab" aria-selected="false" data-sc-cat="categorical">Categorical</button>
             <button class="sc-cat-tab" type="button" role="tab" aria-selected="false" data-sc-cat="statistical">Statistical</button>
+            <button class="sc-cat-tab" type="button" role="tab" aria-selected="false" data-sc-cat="formula">Formula</button>
           </div>
-          <div class="sc-empty-box" id="sc-config-placeholder">
-            Upload a workbook to unlock column selectors and calculation parameters.
+
+          <form class="sc-config-form" id="sc-math-form" novalidate>
+            <div class="sc-field">
+              <label for="sc-math-op">Operation</label>
+              <select id="sc-math-op">
+                <optgroup label="Single-column aggregates">
+                  <option value="Sum">Sum</option>
+                  <option value="Average">Average</option>
+                  <option value="Minimum">Minimum</option>
+                  <option value="Maximum">Maximum</option>
+                  <option value="CountNumeric">Count (numeric)</option>
+                  <option value="CountNonEmpty">Count non-empty</option>
+                  <option value="Variance">Variance</option>
+                  <option value="StandardDeviation">Standard deviation</option>
+                </optgroup>
+                <optgroup label="Two-column pairwise">
+                  <option value="Difference">Difference (Col A − Col B)</option>
+                  <option value="Multiplication">Multiplication (Col A × Col B)</option>
+                  <option value="Division">Division (Col A ÷ Col B)</option>
+                  <option value="Percentage">Percentage (Col A / Col B × 100)</option>
+                </optgroup>
+                <optgroup label="Row-wise &amp; multi-column">
+                  <option value="RunningTotal">Running total</option>
+                  <option value="Ranking">Ranking</option>
+                  <option value="WeightedAverage">Weighted average</option>
+                </optgroup>
+              </select>
+            </div>
+
+            <div class="sc-field-row">
+              <div class="sc-field">
+                <label for="sc-math-col1" id="sc-math-col1-label">Target column</label>
+                <select id="sc-math-col1" disabled>
+                  <option value="">Select workbook first</option>
+                </select>
+              </div>
+              <div class="sc-field" id="sc-math-col2-wrap" hidden>
+                <label for="sc-math-col2" id="sc-math-col2-label">Second column</label>
+                <select id="sc-math-col2" disabled>
+                  <option value="">Select column</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="sc-field-row" id="sc-math-extra-row" hidden>
+              <div class="sc-field" id="sc-math-rank-wrap" hidden>
+                <label for="sc-math-rank-order">Ranking order</label>
+                <select id="sc-math-rank-order">
+                  <option value="Descending">Descending (highest = 1)</option>
+                  <option value="Ascending">Ascending (lowest = 1)</option>
+                </select>
+              </div>
+              <div class="sc-field" id="sc-math-scope-wrap" hidden>
+                <label for="sc-math-scope">Calculation basis</label>
+                <select id="sc-math-scope">
+                  <option value="Sample">Sample (n − 1)</option>
+                  <option value="Population">Population (n)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="sc-field-row">
+              <div class="sc-field">
+                <label for="sc-math-missing">Missing values</label>
+                <select id="sc-math-missing">
+                  <option value="Skip">Skip empty cells</option>
+                  <option value="Error">Fail on empty cells</option>
+                </select>
+              </div>
+              <div class="sc-field">
+                <label for="sc-math-invalid">Non-numeric values</label>
+                <select id="sc-math-invalid">
+                  <option value="Error">Fail on non-numeric</option>
+                  <option value="Skip">Skip non-numeric</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="sc-field-row">
+              <div class="sc-field">
+                <label for="sc-math-precision">Decimal precision</label>
+                <select id="sc-math-precision">
+                  <option value="2" selected>2 decimals</option>
+                  <option value="0">0 decimals</option>
+                  <option value="1">1 decimal</option>
+                  <option value="3">3 decimals</option>
+                  <option value="4">4 decimals</option>
+                  <option value="6">6 decimals</option>
+                </select>
+              </div>
+              <div class="sc-field">
+                <label for="sc-math-rounding">Rounding</label>
+                <select id="sc-math-rounding">
+                  <option value="half_up">Standard (half-up)</option>
+                  <option value="none">Unrounded</option>
+                </select>
+              </div>
+            </div>
+
+            <label class="sc-checkbox-row" for="sc-has-headers">
+              <input id="sc-has-headers" type="checkbox" checked>
+              <span>First row contains column headers</span>
+            </label>
+
+            <div class="sc-form-error" id="sc-math-error" role="alert" hidden></div>
+
+            <button class="button-primary sc-run-calc-btn" id="sc-run-calc-btn" type="submit" disabled>
+              Run calculation
+            </button>
+          </form>
+
+          <!-- Stage 6: Conditional Calculations Form -->
+          <form class="sc-config-form" id="sc-cond-form" hidden novalidate>
+            <div class="sc-field-row">
+              <div class="sc-field">
+                <label for="sc-cond-op">Conditional operation</label>
+                <select id="sc-cond-op">
+                  <option value="conditional_sum">Conditional sum</option>
+                  <option value="conditional_count">Conditional count</option>
+                  <option value="conditional_average">Conditional average</option>
+                  <option value="multi_condition">Multiple-condition calculation</option>
+                  <option value="unique_count">Unique count</option>
+                  <option value="percentage_by_condition">Percentage by condition</option>
+                  <option value="conditional_ranking">Conditional ranking</option>
+                </select>
+              </div>
+              <div class="sc-field" id="sc-cond-target-wrap">
+                <label for="sc-cond-target-col">Target column</label>
+                <select id="sc-cond-target-col" disabled>
+                  <option value="">Select workbook first</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="sc-cond-header">
+              <span class="sc-sub-label">Conditions</span>
+              <div class="sc-cond-logic">
+                <label for="sc-cond-combinator">Match</label>
+                <select id="sc-cond-combinator">
+                  <option value="AND">All conditions (AND)</option>
+                  <option value="OR">Any condition (OR)</option>
+                </select>
+                <button class="sc-btn-sm" id="sc-add-cond-btn" type="button">+ Add condition</button>
+              </div>
+            </div>
+
+            <div class="sc-repeat-list" id="sc-cond-list"></div>
+
+            <div class="sc-form-error" id="sc-cond-error" role="alert" hidden></div>
+            <button class="button-primary sc-run-calc-btn" id="sc-run-cond-btn" type="submit" disabled>
+              Run conditional calculation
+            </button>
+          </form>
+
+          <!-- Stage 6: Categorical Analysis Form -->
+          <form class="sc-config-form" id="sc-cat-form" hidden novalidate>
+            <div class="sc-field">
+              <label for="sc-cat-op">Categorical operation</label>
+              <select id="sc-cat-op">
+                <option value="group_by">Group by category</option>
+                <option value="count_by_category">Count by category</option>
+                <option value="sum_by_category">Sum by category</option>
+                <option value="average_by_category">Average by category</option>
+                <option value="minmax_by_category">Minimum / maximum by category</option>
+                <option value="frequency_distribution">Frequency distribution</option>
+                <option value="category_comparison">Category comparison</option>
+                <option value="unique_category_count">Unique category count</option>
+                <option value="missing_category_detection">Missing category detection</option>
+                <option value="rare_category_detection">Rare category detection</option>
+                <option value="category_standardization">Category standardization</option>
+                <option value="category_mapping">Category mapping</option>
+                <option value="category_encoding">Category encoding</option>
+              </select>
+            </div>
+
+            <div class="sc-field-row">
+              <div class="sc-field">
+                <label for="sc-cat-group-col">Category / group column</label>
+                <select id="sc-cat-group-col" disabled>
+                  <option value="">Select workbook first</option>
+                </select>
+              </div>
+              <div class="sc-field" id="sc-cat-val-wrap" hidden>
+                <label for="sc-cat-val-col">Numeric value column</label>
+                <select id="sc-cat-val-col" disabled>
+                  <option value="">Select column</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="sc-field-row">
+              <div class="sc-field">
+                <label for="sc-cat-case">Text normalization</label>
+                <select id="sc-cat-case">
+                  <option value="none">None (exact match)</option>
+                  <option value="lower">Lowercase</option>
+                  <option value="upper">Uppercase</option>
+                  <option value="title">Title Case</option>
+                </select>
+              </div>
+              <div class="sc-field">
+                <label for="sc-cat-sort">Output sorting</label>
+                <select id="sc-cat-sort">
+                  <option value="count_desc">Count (high to low)</option>
+                  <option value="category_asc">Category (A–Z)</option>
+                  <option value="value_desc">Value (high to low)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="sc-field" id="sc-cat-rare-wrap" hidden>
+              <label for="sc-cat-rare-threshold">Rare category threshold (max count)</label>
+              <input id="sc-cat-rare-threshold" type="number" min="1" value="5">
+            </div>
+
+            <div class="sc-map-section" id="sc-cat-map-wrap" hidden>
+              <div class="sc-cond-header">
+                <span class="sc-sub-label">Category mapping rules</span>
+                <button class="sc-btn-sm" id="sc-add-map-btn" type="button">+ Add mapping</button>
+              </div>
+              <div class="sc-repeat-list" id="sc-cat-map-list"></div>
+            </div>
+
+            <label class="sc-checkbox-row" for="sc-cat-trim">
+              <input id="sc-cat-trim" type="checkbox" checked>
+              <span>Trim leading &amp; trailing whitespace</span>
+            </label>
+
+            <div class="sc-form-error" id="sc-cat-error" role="alert" hidden></div>
+            <button class="button-primary sc-run-calc-btn" id="sc-run-cat-btn" type="submit" disabled>
+              Run categorical analysis
+            </button>
+          </form>
+
+          <!-- Stage 7: Statistical Analysis Form -->
+          <form class="sc-config-form" id="sc-stat-form" hidden novalidate>
+            <div class="sc-field">
+              <label for="sc-stat-op">Statistical method</label>
+              <select id="sc-stat-op">
+                <option value="descriptive">Descriptive statistics</option>
+                <option value="median">Median</option>
+                <option value="mode">Mode</option>
+                <option value="quartiles">Quartiles (Q1, Q2, Q3)</option>
+                <option value="percentiles">Percentiles</option>
+                <option value="frequency_distribution">Frequency distribution</option>
+                <option value="variance">Variance</option>
+                <option value="standard_deviation">Standard deviation</option>
+                <option value="correlation">Correlation (2 numeric columns)</option>
+                <option value="outlier_detection">Outlier detection</option>
+              </select>
+            </div>
+
+            <div class="sc-field-row">
+              <div class="sc-field">
+                <label for="sc-stat-col1" id="sc-stat-col1-label">Numeric column</label>
+                <select id="sc-stat-col1" disabled>
+                  <option value="">Select workbook first</option>
+                </select>
+              </div>
+              <div class="sc-field" id="sc-stat-col2-wrap" hidden>
+                <label for="sc-stat-col2">Second numeric column</label>
+                <select id="sc-stat-col2" disabled>
+                  <option value="">Select column</option>
+                </select>
+              </div>
+              <div class="sc-field" id="sc-stat-pct-wrap" hidden>
+                <label for="sc-stat-pct">Percentile (1–99)</label>
+                <input id="sc-stat-pct" type="number" min="1" max="99" value="90">
+              </div>
+              <div class="sc-field" id="sc-stat-scope-wrap" hidden>
+                <label for="sc-stat-scope">Calculation basis</label>
+                <select id="sc-stat-scope">
+                  <option value="Sample">Sample (n − 1)</option>
+                  <option value="Population">Population (n)</option>
+                </select>
+              </div>
+              <div class="sc-field" id="sc-stat-outlier-wrap" hidden>
+                <label for="sc-stat-outlier-method">Outlier method</label>
+                <select id="sc-stat-outlier-method">
+                  <option value="iqr">IQR (1.5 × IQR)</option>
+                  <option value="zscore">Z-score (|z| &gt; 3)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="sc-form-error" id="sc-stat-error" role="alert" hidden></div>
+            <button class="button-primary sc-run-calc-btn" id="sc-run-stat-btn" type="submit" disabled>
+              Run statistical analysis
+            </button>
+          </form>
+
+          <!-- Stage 7: Visual Formula Builder Form -->
+          <form class="sc-config-form" id="sc-formula-form" hidden novalidate>
+            <div class="sc-field-row">
+              <div class="sc-field">
+                <label for="sc-fn-select">Function</label>
+                <select id="sc-fn-select">
+                  <option value="SUM">SUM</option>
+                  <option value="AVERAGE">AVERAGE</option>
+                  <option value="MIN">MIN</option>
+                  <option value="MAX">MAX</option>
+                  <option value="COUNT">COUNT</option>
+                  <option value="IF">IF</option>
+                  <option value="COUNTIF">COUNTIF</option>
+                  <option value="SUMIF">SUMIF</option>
+                  <option value="ROUND">ROUND</option>
+                  <option value="ABS">ABS</option>
+                </select>
+              </div>
+              <div class="sc-field">
+                <label for="sc-fn-mode">Output behavior</label>
+                <select id="sc-fn-mode">
+                  <option value="value">Calculated value</option>
+                  <option value="formula">Insert formula into workbook</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="sc-field-row">
+              <div class="sc-field">
+                <label for="sc-fn-col1" id="sc-fn-col1-label">Target column / range</label>
+                <select id="sc-fn-col1" disabled>
+                  <option value="">Select workbook first</option>
+                </select>
+              </div>
+              <div class="sc-field" id="sc-fn-col2-wrap" hidden>
+                <label for="sc-fn-col2" id="sc-fn-col2-label">Sum column</label>
+                <select id="sc-fn-col2" disabled>
+                  <option value="">Select column</option>
+                </select>
+              </div>
+              <div class="sc-field" id="sc-fn-digits-wrap" hidden>
+                <label for="sc-fn-digits">Decimal digits</label>
+                <input id="sc-fn-digits" type="number" min="0" max="6" value="2">
+              </div>
+            </div>
+
+            <div class="sc-field-row" id="sc-fn-criteria-row" hidden>
+              <div class="sc-field">
+                <label for="sc-fn-criteria" id="sc-fn-criteria-label">Criteria / condition</label>
+                <input id="sc-fn-criteria" type="text" placeholder='e.g. >100 or "North"'>
+              </div>
+              <div class="sc-field" id="sc-fn-if-true-wrap" hidden>
+                <label for="sc-fn-if-true">Value if true</label>
+                <input id="sc-fn-if-true" type="text" value='"Yes"'>
+              </div>
+              <div class="sc-field" id="sc-fn-if-false-wrap" hidden>
+                <label for="sc-fn-if-false">Value if false</label>
+                <input id="sc-fn-if-false" type="text" value='"No"'>
+              </div>
+            </div>
+
+            <div class="sc-formula-preview-box">
+              <span class="sc-sub-label">Generated formula preview</span>
+              <code class="sc-formula-code" id="sc-formula-preview">=SUM(A2:A100)</code>
+              <p class="sc-formula-note" id="sc-formula-mode-note">Result will be returned as a calculated value by the backend.</p>
+            </div>
+
+            <div class="sc-form-error" id="sc-formula-error" role="alert" hidden></div>
+            <button class="button-primary sc-run-calc-btn" id="sc-run-formula-btn" type="submit" disabled>
+              Validate &amp; apply formula
+            </button>
+          </form>
+
+          <div class="sc-empty-box" id="sc-config-placeholder" hidden>
+            Select a calculation category above.
           </div>
         </section>
 
@@ -187,11 +557,43 @@
           <div class="sc-card-head">
             <div>
               <h2 id="sc-results-heading">Results &amp; Download</h2>
-              <p class="sc-card-sub">Calculated metrics, summary tables, and workbook downloads (Stage 8).</p>
+              <p class="sc-card-sub">Actual backend calculation output, warnings, and workbook exports.</p>
             </div>
+            <button class="sc-btn-sm sc-collapse-btn" type="button" aria-expanded="true" data-collapse-target="sc-results-card">Toggle</button>
           </div>
+
           <div class="sc-empty-box" id="sc-results-empty">
             Run a calculation to inspect actual backend results and download output files.
+          </div>
+
+          <div class="sc-results-body" id="sc-results-body" hidden>
+            <div class="sc-result-hero" id="sc-result-hero" hidden>
+              <span class="sc-result-op-label" id="sc-result-op-label">Operation</span>
+              <strong class="sc-result-scalar" id="sc-result-scalar">—</strong>
+            </div>
+
+            <div class="sc-meta-grid sc-result-metrics" id="sc-result-metrics"></div>
+
+            <div class="sc-status-banner is-warning" id="sc-result-warnings" hidden></div>
+
+            <div class="sc-table-scroll sc-result-table-wrap" id="sc-result-table-wrap" hidden>
+              <table class="sc-table" id="sc-result-table" aria-label="Calculation output table">
+                <thead id="sc-result-thead"></thead>
+                <tbody id="sc-result-tbody"></tbody>
+              </table>
+            </div>
+
+            <div class="sc-download-bar" id="sc-download-bar">
+              <button class="button-primary sc-dl-btn" id="sc-download-xlsx" type="button" disabled>Download Excel</button>
+              <button class="button-secondary sc-dl-btn" id="sc-download-csv" type="button" disabled>Download CSV</button>
+            </div>
+            <div class="sc-status-banner is-error" id="sc-download-error" role="alert" hidden></div>
+
+            <div class="sc-result-actions">
+              <button class="sc-btn-sm" id="sc-res-another" type="button">Run another calculation</button>
+              <button class="sc-btn-sm" id="sc-res-edit" type="button">Change configuration</button>
+              <button class="sc-btn-sm is-danger" id="sc-res-start-over" type="button">Start over</button>
+            </div>
           </div>
         </section>
       </aside>

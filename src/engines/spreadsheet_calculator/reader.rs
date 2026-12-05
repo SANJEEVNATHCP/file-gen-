@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use crate::error::AppError;
+use serde::{Deserialize, Serialize};
 
 use super::super::{
     spreadsheet::read_workbook,
@@ -9,7 +10,8 @@ use super::super::{
 
 const TASK_ID: &str = "spreadsheet.calculator";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum InputFormat {
     Csv,
     Xls,
@@ -34,7 +36,7 @@ pub(crate) fn read_input(path: &Path, format: InputFormat) -> Result<Spreadsheet
             format: InputFormat::Csv,
             worksheets: vec![Worksheet {
                 name: "Sheet1".to_owned(),
-                table: read_csv(TASK_ID, path, b',')?,
+                table: read_csv(TASK_ID, path, b',').map_err(map_input_error)?,
             }],
         }),
         InputFormat::Xls | InputFormat::Xlsx => read_workbook_input(path, format),
@@ -42,11 +44,19 @@ pub(crate) fn read_input(path: &Path, format: InputFormat) -> Result<Spreadsheet
 }
 
 fn read_workbook_input(path: &Path, format: InputFormat) -> Result<SpreadsheetInput, AppError> {
-    let worksheets = read_workbook(TASK_ID, path)?
+    let worksheets = read_workbook(TASK_ID, path)
+        .map_err(map_input_error)?
         .into_iter()
         .map(|(name, table)| Worksheet { name, table })
         .collect();
     Ok(SpreadsheetInput { format, worksheets })
+}
+
+fn map_input_error(error: AppError) -> AppError {
+    match error {
+        AppError::Processing { .. } => AppError::InvalidFileContent,
+        error => error,
+    }
 }
 
 #[cfg(test)]
@@ -59,7 +69,8 @@ mod tests {
 
     use rust_xlsxwriter::Workbook;
 
-    use super::{read_input, InputFormat};
+    use super::{map_input_error, read_input, InputFormat};
+    use crate::error::AppError;
 
     struct TestFile(PathBuf);
 
@@ -123,5 +134,15 @@ mod tests {
         assert_eq!(input.worksheets.len(), 1);
         assert_eq!(input.worksheets[0].name, "Sales");
         assert_eq!(input.worksheets[0].table.rows.len(), 2);
+    }
+
+    #[test]
+    fn maps_reader_failures_to_a_structured_invalid_file_error() {
+        let error = map_input_error(AppError::Processing {
+            task_type: "spreadsheet.calculator".to_owned(),
+            detail: "parser detail".to_owned(),
+        });
+
+        assert_eq!(error, AppError::InvalidFileContent);
     }
 }

@@ -2,17 +2,16 @@ use crate::{
     engines::tabular::{CellValue, Table},
     error::AppError,
 };
+use serde::{Deserialize, Serialize};
 
 use super::{
     conditional::{condition_mask, ConditionExpr},
-    mathematical::{
-        aggregate, numeric_value, AggregateMetric, InvalidValuePolicy, MissingValuePolicy,
-        NumericPolicy,
-    },
+    mathematical::{aggregate, AggregateMetric, NumericPolicy},
     validation::{resolve_column, ColumnSelector},
 };
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum FormulaExpr {
     Number(f64),
     Text(String),
@@ -25,7 +24,8 @@ pub enum FormulaExpr {
     Call(FormulaCall),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "function", content = "args", rename_all = "snake_case")]
 pub enum FormulaCall {
     Sum(Box<FormulaExpr>),
     Average(Box<FormulaExpr>),
@@ -49,7 +49,8 @@ pub enum FormulaCall {
     Abs(Box<FormulaExpr>),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum FormulaValue {
     Empty,
     Number(f64),
@@ -57,7 +58,8 @@ pub enum FormulaValue {
     Boolean(bool),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum FormulaResult {
     Scalar(FormulaValue),
     Rows(Vec<FormulaValue>),
@@ -96,7 +98,7 @@ fn evaluate(
                 table.rows[first_data_row..]
                     .iter()
                     .map(|row| from_cell(&row[column]))
-                    .collect(),
+                    .collect::<Result<_, _>>()?,
             ))
         }
         FormulaExpr::Cell { column, data_row } => {
@@ -106,7 +108,7 @@ fn evaluate(
                 .and_then(|row| first_data_row.checked_add(row))
                 .filter(|row| *row < table.rows.len())
                 .ok_or_else(|| formula_error("formula.cell", "cell row is out of range"))?;
-            Ok(FormulaResult::Scalar(from_cell(&table.rows[row][column])))
+            Ok(FormulaResult::Scalar(from_cell(&table.rows[row][column])?))
         }
         FormulaExpr::Call(call) => evaluate_call(call, table, first_data_row, has_headers, policy),
     }
@@ -203,8 +205,8 @@ fn evaluate_call(
             map_values(
                 evaluate(value, table, first_data_row, has_headers, policy)?,
                 |value| {
-                    let Some(number) = formula_number(&value) else {
-                        return Ok(value);
+                    let Some(number) = formula_number(value)? else {
+                        return Ok(FormulaValue::Empty);
                     };
                     let factor = 10_f64.powi(i32::from(*digits));
                     let rounded = (number * factor).round() / factor;
@@ -218,8 +220,8 @@ fn evaluate_call(
         FormulaCall::Abs(value) => map_values(
             evaluate(value, table, first_data_row, has_headers, policy)?,
             |value| {
-                let Some(number) = formula_number(&value) else {
-                    return Ok(value);
+                let Some(number) = formula_number(value)? else {
+                    return Ok(FormulaValue::Empty);
                 };
                 Ok(FormulaValue::Number(number.abs()))
             },
@@ -246,26 +248,34 @@ fn map_values(
     }
 }
 
-fn formula_number(value: &FormulaValue) -> Option<f64> {
+fn formula_number(value: FormulaValue) -> Result<Option<f64>, AppError> {
     match value {
-        FormulaValue::Number(value) if value.is_finite() => Some(*value),
-        FormulaValue::Text(value) => value
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|value| value.is_finite()),
-        FormulaValue::Empty | FormulaValue::Number(_) | FormulaValue::Boolean(_) => None,
+        FormulaValue::Number(value) if value.is_finite() => Ok(Some(value)),
+        FormulaValue::Text(value) => {
+            let number = value
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite())
+                .ok_or_else(|| formula_error("formula", "function requires a numeric value"))?;
+            Ok(Some(number))
+        }
+        FormulaValue::Empty => Ok(None),
+        FormulaValue::Number(_) | FormulaValue::Boolean(_) => Err(formula_error(
+            "formula",
+            "function requires a finite numeric value",
+        )),
     }
 }
 
-fn from_cell(cell: &CellValue) -> FormulaValue {
+fn from_cell(cell: &CellValue) -> Result<FormulaValue, AppError> {
     match cell {
-        CellValue::Empty => FormulaValue::Empty,
-        CellValue::Text(value) => FormulaValue::Text(value.clone()),
-        CellValue::Integer(value) => FormulaValue::Number(*value as f64),
-        CellValue::Number(value) if value.is_finite() => FormulaValue::Number(*value),
-        CellValue::Number(_) => FormulaValue::Empty,
-        CellValue::Boolean(value) => FormulaValue::Boolean(*value),
+        CellValue::Empty => Ok(FormulaValue::Empty),
+        CellValue::Text(value) => Ok(FormulaValue::Text(value.clone())),
+        CellValue::Integer(value) => Ok(FormulaValue::Number(*value as f64)),
+        CellValue::Number(value) if value.is_finite() => Ok(FormulaValue::Number(*value)),
+        CellValue::Number(_) => Err(formula_error("formula.cell", "cell value is not finite")),
+        CellValue::Boolean(value) => Ok(FormulaValue::Boolean(*value)),
     }
 }
 

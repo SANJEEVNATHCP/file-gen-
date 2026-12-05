@@ -34,6 +34,16 @@ impl TaskRegistry {
             })
     }
 
+    pub fn task_ids(&self) -> Vec<&'static str> {
+        let mut ids = self
+            .processors
+            .values()
+            .map(|processor| processor.task_type())
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids
+    }
+
     pub fn len(&self) -> usize {
         self.processors.len()
     }

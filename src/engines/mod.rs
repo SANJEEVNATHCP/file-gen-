@@ -11,14 +11,32 @@ pub mod text;
 pub mod word;
 
 use crate::{error::AppError, registry::TaskRegistry};
+use std::sync::Arc;
+use tokio::sync::Semaphore;
 
 pub fn register_processors(
     registry: &mut TaskRegistry,
     max_file_size_bytes: u64,
 ) -> Result<(), AppError> {
+    register_processors_with_spreadsheet_semaphore(
+        registry,
+        max_file_size_bytes,
+        Arc::new(Semaphore::new(2)),
+    )
+}
+
+pub fn register_processors_with_spreadsheet_semaphore(
+    registry: &mut TaskRegistry,
+    max_file_size_bytes: u64,
+    spreadsheet_concurrency: Arc<Semaphore>,
+) -> Result<(), AppError> {
     pdf::register_processors(registry, max_file_size_bytes)?;
     image::register_processors(registry, max_file_size_bytes)?;
-    spreadsheet::register_processors(registry, max_file_size_bytes)?;
+    spreadsheet::register_processors_with_semaphore(
+        registry,
+        max_file_size_bytes,
+        spreadsheet_concurrency,
+    )?;
     csv::register_processors(registry, max_file_size_bytes)?;
     word::register_processors(registry, max_file_size_bytes)?;
     powerpoint::register_processors(registry, max_file_size_bytes)?;

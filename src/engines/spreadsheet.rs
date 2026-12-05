@@ -74,12 +74,19 @@ pub fn register_processors(
     registry: &mut TaskRegistry,
     max_file_size_bytes: u64,
 ) -> Result<(), AppError> {
+    register_processors_with_semaphore(registry, max_file_size_bytes, Arc::new(Semaphore::new(2)))
+}
+
+pub fn register_processors_with_semaphore(
+    registry: &mut TaskRegistry,
+    max_file_size_bytes: u64,
+    concurrency: Arc<Semaphore>,
+) -> Result<(), AppError> {
     if max_file_size_bytes == 0 {
         return Err(AppError::Configuration {
             detail: "file size limit must be greater than zero".to_owned(),
         });
     }
-    let concurrency = Arc::new(Semaphore::new(2));
     for task in SPREADSHEET_TASKS {
         registry.register(Arc::new(SpreadsheetProcessor {
             task,

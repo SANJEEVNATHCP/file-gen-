@@ -1,0 +1,330 @@
+use axum::{http::StatusCode, Json};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    engines::spreadsheet_calculator::{
+        CalculationConfig, CalculationOutput, CalculationValues, CorrelationResult, FormulaResult,
+        FormulaValue, HeaderIssue, OutputConfig, StatisticsSummary, WorksheetMetadata,
+    },
+    file_store::{FileArtifact, ResultArtifact},
+    processing::FileMetadata,
+};
+
+#[derive(Serialize)]
+pub struct SuccessEnvelope<T> {
+    pub success: bool,
+    pub data: T,
+    pub message: String,
+}
+
+impl<T> SuccessEnvelope<T> {
+    pub fn new(data: T, message: impl Into<String>) -> Self {
+        Self {
+            success: true,
+            data,
+            message: message.into(),
+        }
+    }
+}
+
+pub type ApiResponse<T> = (StatusCode, Json<SuccessEnvelope<T>>);
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDto {
+    pub file_id: String,
+    pub filename: String,
+    pub size_bytes: u64,
+    pub extension: String,
+    pub content_type: String,
+    pub created_at_unix: u64,
+    pub expires_at_unix: u64,
+}
+
+impl From<&FileArtifact> for FileDto {
+    fn from(artifact: &FileArtifact) -> Self {
+        Self {
+            file_id: artifact.id.clone(),
+            filename: artifact.file_name.clone(),
+            size_bytes: artifact.size_bytes,
+            extension: artifact.extension.clone(),
+            content_type: artifact.content_type.clone(),
+            created_at_unix: artifact.created_at_unix,
+            expires_at_unix: artifact.expires_at_unix,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadData {
+    pub file: FileDto,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadyData {
+    pub status: &'static str,
+    pub registry_initialized: bool,
+    pub registered_tasks: usize,
+    pub storage_initialized: bool,
+    pub max_concurrent_tasks: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpreadsheetMetadataDto {
+    pub file_id: String,
+    pub filename: String,
+    pub size_bytes: u64,
+    pub worksheets: Vec<WorksheetMetadata>,
+    pub active_worksheet: Option<String>,
+    pub row_count: usize,
+    pub column_count: usize,
+    pub column_headers: Vec<String>,
+    pub detected_column_types: Vec<ColumnTypeDto>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColumnTypeDto {
+    pub index: usize,
+    pub header: Option<String>,
+    pub detected_type: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PreviewQuery {
+    pub worksheet: Option<String>,
+    pub offset: Option<usize>,
+    pub limit: Option<usize>,
+    pub search: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskDto {
+    pub task_id: String,
+    pub category: String,
+    pub display_name: String,
+    pub supported_input_formats: Vec<String>,
+    pub supported_output_formats: Vec<String>,
+    pub supports_multiple_inputs: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskListData {
+    pub tasks: Vec<TaskDto>,
+    pub total: usize,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CalculateRequest {
+    #[serde(flatten)]
+    pub config: CalculationConfig,
+    #[serde(default)]
+    pub output: OutputConfig,
+}
+
+#[derive(Serialize)]
+pub struct CalculationSummary {
+    pub operation: &'static str,
+    pub worksheet: String,
+    pub input_rows: usize,
+    pub processed_rows: usize,
+    pub values: CalculationValueSummary,
+    pub header_issues: Vec<HeaderIssue>,
+    pub warnings: Vec<String>,
+}
+
+impl From<&CalculationOutput> for CalculationSummary {
+    fn from(output: &CalculationOutput) -> Self {
+        Self {
+            operation: output.operation,
+            worksheet: output.worksheet.clone(),
+            input_rows: output.input_rows,
+            processed_rows: output.processed_rows,
+            values: CalculationValueSummary::from(&output.values),
+            header_issues: output.header_issues.clone(),
+            warnings: output.warnings.clone(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum CalculationValueSummary {
+    Scalar(Option<f64>),
+    Rows { row_count: usize },
+    Ranks { row_count: usize },
+    Groups { group_count: usize },
+    Encodings { row_count: usize },
+    Statistics(StatisticsSummarySummary),
+    Correlation(CorrelationResult),
+    Formula(FormulaValueSummary),
+}
+
+impl From<&CalculationValues> for CalculationValueSummary {
+    fn from(values: &CalculationValues) -> Self {
+        match values {
+            CalculationValues::Scalar(value) => Self::Scalar(*value),
+            CalculationValues::Rows(values) => Self::Rows {
+                row_count: values.len(),
+            },
+            CalculationValues::Ranks(values) => Self::Ranks {
+                row_count: values.len(),
+            },
+            CalculationValues::Groups(groups) => Self::Groups {
+                group_count: groups.len(),
+            },
+            CalculationValues::Encodings(values) => Self::Encodings {
+                row_count: values.len(),
+            },
+            CalculationValues::Statistics(summary) => {
+                Self::Statistics(StatisticsSummarySummary::from(summary))
+            }
+            CalculationValues::Correlation(result) => Self::Correlation(result.clone()),
+            CalculationValues::Formula(FormulaResult::Scalar(value)) => {
+                Self::Formula(FormulaValueSummary::Scalar(value.clone()))
+            }
+            CalculationValues::Formula(FormulaResult::Rows(values)) => {
+                Self::Formula(FormulaValueSummary::Rows {
+                    row_count: values.len(),
+                })
+            }
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct StatisticsSummarySummary {
+    pub count: usize,
+    pub missing_count: usize,
+    pub invalid_count: usize,
+    pub minimum: Option<f64>,
+    pub maximum: Option<f64>,
+    pub mean: Option<f64>,
+    pub median: Option<f64>,
+    pub first_quartile: Option<f64>,
+    pub third_quartile: Option<f64>,
+    pub variance_population: Option<f64>,
+    pub variance_sample: Option<f64>,
+    pub standard_deviation_population: Option<f64>,
+    pub standard_deviation_sample: Option<f64>,
+    pub percentile_count: usize,
+    pub mode_count: usize,
+    pub frequency_count: usize,
+    pub outlier_count: usize,
+}
+
+impl From<&StatisticsSummary> for StatisticsSummarySummary {
+    fn from(summary: &StatisticsSummary) -> Self {
+        Self {
+            count: summary.count,
+            missing_count: summary.missing_count,
+            invalid_count: summary.invalid_count,
+            minimum: summary.minimum,
+            maximum: summary.maximum,
+            mean: summary.mean,
+            median: summary.median,
+            first_quartile: summary.first_quartile,
+            third_quartile: summary.third_quartile,
+            variance_population: summary.variance_population,
+            variance_sample: summary.variance_sample,
+            standard_deviation_population: summary.standard_deviation_population,
+            standard_deviation_sample: summary.standard_deviation_sample,
+            percentile_count: summary.percentiles.len(),
+            mode_count: summary.modes.len(),
+            frequency_count: summary.frequency.len(),
+            outlier_count: summary.outliers.len(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum FormulaValueSummary {
+    Scalar(FormulaValue),
+    Rows { row_count: usize },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalculationData {
+    pub result_id: String,
+    pub calculation: CalculationSummary,
+    pub output: OutputFileDto,
+    pub preview: crate::engines::spreadsheet_calculator::PreviewPage,
+    pub download_url: String,
+    pub expires_at_unix: u64,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputFileDto {
+    pub filename: String,
+    pub size_bytes: u64,
+    pub content_type: String,
+}
+
+impl From<&FileMetadata> for OutputFileDto {
+    fn from(metadata: &FileMetadata) -> Self {
+        Self {
+            filename: metadata.file_name.clone(),
+            size_bytes: metadata.size_bytes,
+            content_type: metadata
+                .content_type
+                .clone()
+                .unwrap_or_else(|| "application/octet-stream".to_owned()),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobData {
+    pub result_id: String,
+    pub result_ids: Vec<String>,
+    pub task_id: String,
+    pub status: &'static str,
+    pub outputs: Vec<OutputFileDto>,
+    pub download_urls: Vec<String>,
+    pub expires_at_unix: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResultData {
+    pub result_id: String,
+    pub status: &'static str,
+    pub input_files: Vec<OutputFileDto>,
+    pub output: OutputFileDto,
+    pub error: Option<String>,
+    pub created_at_unix: u64,
+    pub expires_at_unix: u64,
+    pub download_url: String,
+}
+
+impl From<&ResultArtifact> for ResultData {
+    fn from(artifact: &ResultArtifact) -> Self {
+        Self {
+            result_id: artifact.id.clone(),
+            status: artifact.status,
+            input_files: artifact
+                .input_files
+                .iter()
+                .map(OutputFileDto::from)
+                .collect(),
+            output: OutputFileDto {
+                filename: artifact.file_name.clone(),
+                size_bytes: artifact.size_bytes,
+                content_type: artifact.content_type.clone(),
+            },
+            error: artifact.error.clone(),
+            created_at_unix: artifact.created_at_unix,
+            expires_at_unix: artifact.expires_at_unix,
+            download_url: format!("/api/results/{}/download", artifact.id),
+        }
+    }
+}

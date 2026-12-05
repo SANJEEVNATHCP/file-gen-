@@ -1,0 +1,239 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "FileFlow Backend API",
+    "version": "0.1.0",
+    "description": "HTTP API over the existing processor registry and spreadsheet calculator. No authentication is implemented; do not expose to untrusted users."
+  },
+  "servers": [{ "url": "http://127.0.0.1:3000" }],
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Liveness probe",
+        "responses": { "200": { "description": "Plain text 'ok'" } }
+      }
+    },
+    "/ready": {
+      "get": {
+        "summary": "Readiness probe (no secrets)",
+        "responses": {
+          "200": {
+            "description": "Ready",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessEnvelope" } } }
+          }
+        }
+      }
+    },
+    "/api/files/upload": {
+      "post": {
+        "summary": "Upload and validate one file",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": ["file"],
+                "properties": {
+                  "file": { "type": "string", "format": "binary" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "File stored",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessEnvelope" } } }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "415": { "$ref": "#/components/responses/UnsupportedFormat" },
+          "422": { "$ref": "#/components/responses/InvalidFile" }
+        }
+      }
+    },
+    "/api/files/{file_id}": {
+      "parameters": [{ "$ref": "#/components/parameters/FileId" }],
+      "get": {
+        "summary": "Stored file metadata",
+        "responses": {
+          "200": { "description": "Metadata" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "410": { "$ref": "#/components/responses/Expired" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a file and its derived results",
+        "responses": { "200": { "description": "Deleted" }, "404": { "$ref": "#/components/responses/NotFound" } }
+      }
+    },
+    "/api/spreadsheet/{file_id}/metadata": {
+      "parameters": [{ "$ref": "#/components/parameters/FileId" }],
+      "get": {
+        "summary": "Worksheets, headers and detected types",
+        "responses": { "200": { "description": "Metadata" }, "404": { "$ref": "#/components/responses/NotFound" } }
+      }
+    },
+    "/api/spreadsheet/{file_id}/preview": {
+      "parameters": [
+        { "$ref": "#/components/parameters/FileId" },
+        { "name": "worksheet", "in": "query", "schema": { "type": "string" } },
+        { "name": "offset", "in": "query", "schema": { "type": "integer", "minimum": 0, "default": 0 } },
+        { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 500, "default": 50 } },
+        { "name": "search", "in": "query", "description": "Case-insensitive substring, at most 256 characters", "schema": { "type": "string" } }
+      ],
+      "get": {
+        "summary": "Paginated spreadsheet preview",
+        "responses": { "200": { "description": "PreviewPage" }, "422": { "$ref": "#/components/responses/InvalidParameters" } }
+      }
+    },
+    "/api/spreadsheet/{file_id}/calculate": {
+      "parameters": [{ "$ref": "#/components/parameters/FileId" }],
+      "post": {
+        "summary": "Run an existing calculator operation",
+        "description": "Body is CalculationConfig (worksheet, has_headers, numeric_policy, tagged operation) plus optional output config.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CalculationRequest" },
+              "example": {
+                "worksheet": "Sheet1",
+                "has_headers": true,
+                "numeric_policy": { "missing": "skip", "invalid": "error" },
+                "operation": { "operation": "aggregate", "metric": "sum", "column": { "kind": "index", "value": 2 } },
+                "output": { "mode": "summary", "format": "csv", "preview_limit": 50, "numeric_precision": 2 }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "Calculation result" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/InvalidParameters" }
+        }
+      }
+    },
+    "/api/tasks": {
+      "get": {
+        "summary": "List the registered processors",
+        "responses": { "200": { "description": "Task list" } }
+      }
+    },
+    "/api/tasks/{task_id}/execute": {
+      "parameters": [{ "name": "task_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "post": {
+        "summary": "Execute a registered processor",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "file": { "type": "string", "format": "binary" },
+                  "file_id": { "type": "string" },
+                  "parameters": { "type": "string", "description": "JSON object" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": { "description": "Job accepted and completed" },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "description": "Task not found" },
+          "422": { "$ref": "#/components/responses/InvalidParameters" },
+          "503": { "description": "Concurrency limit or timeout" }
+        }
+      }
+    },
+    "/api/results/{result_id}": {
+      "parameters": [{ "$ref": "#/components/parameters/ResultId" }],
+      "get": {
+        "summary": "Result metadata",
+        "responses": {
+          "200": { "description": "Result" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "410": { "$ref": "#/components/responses/Expired" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a generated output",
+        "responses": { "200": { "description": "Deleted" }, "404": { "$ref": "#/components/responses/NotFound" } }
+      }
+    },
+    "/api/results/{result_id}/download": {
+      "parameters": [{ "$ref": "#/components/parameters/ResultId" }],
+      "get": {
+        "summary": "Stream the generated output with a safe Content-Disposition",
+        "responses": {
+          "200": { "description": "File bytes", "content": { "application/octet-stream": { "schema": { "type": "string", "format": "binary" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "410": { "$ref": "#/components/responses/Expired" }
+        }
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "FileId": { "name": "file_id", "in": "path", "required": true, "schema": { "type": "string", "pattern": "^[0-9a-f]{32}$" } },
+      "ResultId": { "name": "result_id", "in": "path", "required": true, "schema": { "type": "string", "pattern": "^[0-9a-f]{32}$" } }
+    },
+    "schemas": {
+      "SuccessEnvelope": {
+        "type": "object",
+        "required": ["success", "data", "message"],
+        "properties": {
+          "success": { "type": "boolean", "enum": [true] },
+          "data": { "type": "object" },
+          "message": { "type": "string" }
+        }
+      },
+      "ErrorEnvelope": {
+        "type": "object",
+        "required": ["success", "error"],
+        "properties": {
+          "success": { "type": "boolean", "enum": [false] },
+          "error": {
+            "type": "object",
+            "required": ["code", "message"],
+            "properties": { "code": { "type": "string" }, "message": { "type": "string" } }
+          }
+        }
+      },
+      "FileDto": {
+        "type": "object",
+        "properties": {
+          "fileId": { "type": "string" },
+          "filename": { "type": "string" },
+          "sizeBytes": { "type": "integer", "format": "int64" },
+          "extension": { "type": "string" },
+          "contentType": { "type": "string" },
+          "createdAtUnix": { "type": "integer", "format": "int64" },
+          "expiresAtUnix": { "type": "integer", "format": "int64" }
+        }
+      },
+      "CalculationRequest": {
+        "type": "object",
+        "required": ["has_headers", "numeric_policy", "operation"],
+        "properties": {
+          "worksheet": { "type": "string", "nullable": true },
+          "has_headers": { "type": "boolean" },
+          "numeric_policy": { "type": "object" },
+          "operation": { "type": "object", "description": "Tagged CalculationOperation" },
+          "output": { "type": "object", "description": "OutputConfig: mode, format, preview_limit, numeric_precision" }
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": { "description": "Bad request", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } } } },
+      "TooLarge": { "description": "Payload too large", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } } } },
+      "UnsupportedFormat": { "description": "Unsupported media type", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } } } },
+      "InvalidFile": { "description": "Invalid file content", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } } } },
+      "InvalidParameters": { "description": "Invalid parameters", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } } } },
+      "NotFound": { "description": "Not found", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } } } },
+      "Expired": { "description": "Expired", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } } } }
+    }
+  }
+}

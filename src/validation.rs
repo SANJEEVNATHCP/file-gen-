@@ -24,7 +24,7 @@ pub enum FileFormat {
 }
 
 impl FileFormat {
-    fn from_extension(extension: &str) -> Option<Self> {
+    pub fn from_extension(extension: &str) -> Option<Self> {
         if extension.eq_ignore_ascii_case("pdf") {
             Some(Self::Pdf)
         } else if extension.eq_ignore_ascii_case("png") {
@@ -54,6 +54,40 @@ impl FileFormat {
         }
     }
 
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Pdf => "pdf",
+            Self::Png => "png",
+            Self::Jpeg => "jpg",
+            Self::WebP => "webp",
+            Self::Gif => "gif",
+            Self::Xls => "xls",
+            Self::Xlsx => "xlsx",
+            Self::Docx => "docx",
+            Self::Pptx => "pptx",
+            Self::Zip => "zip",
+            Self::Text => "txt",
+            Self::Csv => "csv",
+        }
+    }
+
+    pub fn all_formats() -> Vec<Self> {
+        vec![
+            Self::Pdf,
+            Self::Png,
+            Self::Jpeg,
+            Self::WebP,
+            Self::Gif,
+            Self::Xls,
+            Self::Xlsx,
+            Self::Docx,
+            Self::Pptx,
+            Self::Zip,
+            Self::Text,
+            Self::Csv,
+        ]
+    }
+
     fn display_name(self) -> &'static str {
         match self {
             Self::Pdf => "PDF",
@@ -71,7 +105,7 @@ impl FileFormat {
         }
     }
 
-    fn content_type(self) -> &'static str {
+    pub fn content_type(self) -> &'static str {
         match self {
             Self::Pdf => "application/pdf",
             Self::Png => "image/png",
@@ -215,7 +249,7 @@ fn validate_file_name(file_name: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-fn extension_from_file_name(file_name: &str) -> Option<&str> {
+pub fn extension_from_file_name(file_name: &str) -> Option<&str> {
     let (stem, extension) = file_name.rsplit_once('.')?;
     if stem.is_empty() || extension.is_empty() {
         return None;

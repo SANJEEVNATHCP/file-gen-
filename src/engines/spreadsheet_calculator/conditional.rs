@@ -2,19 +2,22 @@ use crate::{
     engines::tabular::{CellValue, Table},
     error::AppError,
 };
+use serde::{Deserialize, Serialize};
 
 use super::{
     mathematical::{aggregate, rank, AggregateMetric, AggregateResult, NumericPolicy, RankOrder},
     validation::{resolve_column, ColumnSelector},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LogicalOperator {
     And,
     Or,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ComparisonOperator {
     Equals,
     NotEquals,
@@ -29,18 +32,21 @@ pub enum ComparisonOperator {
     IsNotEmpty,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum ConditionValue {
     Text(String),
     Number(f64),
     Boolean(bool),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum ConditionExpr {
     Predicate {
         column: ColumnSelector,
         operator: ComparisonOperator,
+        #[serde(default)]
         value: Option<ConditionValue>,
     },
     Group {
@@ -62,7 +68,8 @@ enum ResolvedCondition {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ConditionalMetric {
     Count,
     Sum,
