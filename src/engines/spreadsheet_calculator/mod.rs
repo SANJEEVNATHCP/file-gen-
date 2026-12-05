@@ -2,6 +2,7 @@ mod categorical;
 mod conditional;
 mod mathematical;
 mod reader;
+mod statistical;
 mod validation;
 
 pub use categorical::{
@@ -13,6 +14,9 @@ pub use conditional::{
 pub use mathematical::{
     AggregateMetric, AggregateResult, InvalidValuePolicy, MissingValuePolicy, NumericPolicy,
     PairwiseMetric, RankOrder,
+};
+pub use statistical::{
+    CorrelationResult, Frequency, Outlier, OutlierMethod, Percentile, StatisticsSummary,
 };
 pub use validation::{ColumnSelector, HeaderInspection, HeaderIssue};
 
@@ -88,6 +92,15 @@ pub enum CalculationOperation {
         normalization: CategoryNormalization,
         mappings: Vec<CategoryMapping>,
     },
+    Statistics {
+        column: ColumnSelector,
+        percentiles: Vec<f64>,
+        outlier_method: OutlierMethod,
+    },
+    Correlation {
+        left: ColumnSelector,
+        right: ColumnSelector,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -97,6 +110,8 @@ pub enum CalculationValues {
     Ranks(Vec<Option<usize>>),
     Groups(Vec<CategoryGroup>),
     Encodings(Vec<Option<usize>>),
+    Statistics(StatisticsSummary),
+    Correlation(CorrelationResult),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -405,6 +420,45 @@ fn calculate_validated_file(
                 "category_encoding",
                 processed,
                 CalculationValues::Encodings(encoded),
+            )
+        }
+        CalculationOperation::Statistics {
+            column,
+            percentiles,
+            outlier_method,
+        } => {
+            let column =
+                resolve_column("spreadsheet.calculator", table, column, config.has_headers)?;
+            let values = column_values(table, column, first_data_row);
+            let summary = statistical::summarize(
+                &values,
+                config.numeric_policy,
+                percentiles,
+                *outlier_method,
+            )?;
+            if summary.missing_count > 0 || summary.invalid_count > 0 {
+                warnings.push(format!(
+                    "{} blank and {} invalid numeric values were skipped",
+                    summary.missing_count, summary.invalid_count
+                ));
+            }
+            (
+                "statistics",
+                summary.count,
+                CalculationValues::Statistics(summary),
+            )
+        }
+        CalculationOperation::Correlation { left, right } => {
+            let left = resolve_column("spreadsheet.calculator", table, left, config.has_headers)?;
+            let right = resolve_column("spreadsheet.calculator", table, right, config.has_headers)?;
+            let left_values = column_values(table, left, first_data_row);
+            let right_values = column_values(table, right, first_data_row);
+            let result =
+                statistical::correlation(&left_values, &right_values, config.numeric_policy)?;
+            (
+                "correlation",
+                result.paired_count,
+                CalculationValues::Correlation(result),
             )
         }
     };
