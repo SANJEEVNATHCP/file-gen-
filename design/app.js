@@ -1,10 +1,6 @@
 (() => {
   const maxFileSize = 20 * 1024 * 1024;
   const allowedExtensions = new Set(["pdf", "doc", "docx", "xls", "xlsx", "csv", "jpg", "jpeg", "png", "webp"]);
-  const root = document.documentElement;
-  const themeToggle = document.getElementById("theme-toggle");
-  const themeLabel = document.getElementById("theme-label");
-  const themeColorMeta = document.getElementById("theme-color-meta");
   const fileInput = document.getElementById("file-input");
   const dropzone = document.getElementById("dropzone");
   const heroChooseFiles = document.getElementById("hero-choose-files");
@@ -20,36 +16,6 @@
   const mobileMenuClose = document.getElementById("mobile-menu-close");
   const files = [];
   let nextFileId = 0;
-  let themeTransitionTimer = 0;
-
-  function applyTheme(theme, persist = true, animate = false) {
-    const nextTheme = theme === "dark" ? "dark" : "light";
-    if (animate && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      root.classList.add("is-theme-transitioning");
-      window.clearTimeout(themeTransitionTimer);
-      themeTransitionTimer = window.setTimeout(() => {
-        root.classList.remove("is-theme-transitioning");
-      }, 260);
-    }
-    root.dataset.theme = nextTheme;
-    themeLabel.textContent = nextTheme === "dark" ? "Dark" : "Light";
-    const nextThemeLabel = nextTheme === "dark" ? "light" : "dark";
-    themeToggle.setAttribute("aria-label", `Switch to ${nextThemeLabel} theme`);
-    themeToggle.title = `Switch to ${nextThemeLabel} theme`;
-    themeColorMeta.content = nextTheme === "dark" ? "#111318" : "#F7F8FA";
-    if (persist) {
-      try {
-        localStorage.setItem("fileflow-theme", nextTheme);
-      } catch {
-        // The visual theme still works when storage is unavailable.
-      }
-    }
-  }
-
-  themeToggle.addEventListener("click", () => {
-    applyTheme(root.dataset.theme === "dark" ? "light" : "dark", true, true);
-  });
-  applyTheme(root.dataset.theme, false, false);
 
   function closeMobileMenu(restoreFocus = true) {
     if (!mobileMenu.open) return;

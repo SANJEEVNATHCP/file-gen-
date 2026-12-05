@@ -1,0 +1,601 @@
+mod categorical;
+mod conditional;
+mod mathematical;
+mod reader;
+mod validation;
+
+pub use categorical::{
+    CategoryGroup, CategoryMapping, CategoryNormalization, CategoryValue, MissingCategoryPolicy,
+};
+pub use conditional::{
+    ComparisonOperator, ConditionExpr, ConditionValue, ConditionalMetric, LogicalOperator,
+};
+pub use mathematical::{
+    AggregateMetric, AggregateResult, InvalidValuePolicy, MissingValuePolicy, NumericPolicy,
+    PairwiseMetric, RankOrder,
+};
+pub use validation::{ColumnSelector, HeaderInspection, HeaderIssue};
+
+use std::{path::PathBuf, sync::Arc};
+
+use crate::error::AppError;
+use tokio::sync::Semaphore;
+
+use self::{
+    mathematical::{aggregate, pairwise, rank, running_total, weighted_average},
+    reader::{read_input, InputFormat},
+    validation::{inspect_headers, resolve_column},
+};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CalculationConfig {
+    pub worksheet: Option<String>,
+    pub has_headers: bool,
+    pub numeric_policy: NumericPolicy,
+    pub operation: CalculationOperation,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CalculationOperation {
+    Aggregate {
+        metric: AggregateMetric,
+        column: ColumnSelector,
+    },
+    Pairwise {
+        metric: PairwiseMetric,
+        left: ColumnSelector,
+        right: ColumnSelector,
+    },
+    RunningTotal {
+        column: ColumnSelector,
+    },
+    Ranking {
+        column: ColumnSelector,
+        order: RankOrder,
+    },
+    WeightedAverage {
+        value_column: ColumnSelector,
+        weight_column: ColumnSelector,
+    },
+    ConditionalAggregate {
+        metric: ConditionalMetric,
+        value_column: Option<ColumnSelector>,
+        conditions: ConditionExpr,
+    },
+    PercentageByCondition {
+        conditions: ConditionExpr,
+    },
+    ConditionalRanking {
+        value_column: ColumnSelector,
+        conditions: ConditionExpr,
+        order: RankOrder,
+    },
+    CategoryAnalysis {
+        group_by: Vec<ColumnSelector>,
+        value_column: Option<ColumnSelector>,
+        missing_policy: MissingCategoryPolicy,
+        normalization: CategoryNormalization,
+        mappings: Vec<CategoryMapping>,
+        rare_count_below: Option<usize>,
+    },
+    UniqueCategoryCount {
+        column: ColumnSelector,
+        missing_policy: MissingCategoryPolicy,
+        normalization: CategoryNormalization,
+    },
+    CategoryEncoding {
+        column: ColumnSelector,
+        normalization: CategoryNormalization,
+        mappings: Vec<CategoryMapping>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CalculationValues {
+    Scalar(Option<f64>),
+    Rows(Vec<Option<f64>>),
+    Ranks(Vec<Option<usize>>),
+    Groups(Vec<CategoryGroup>),
+    Encodings(Vec<Option<usize>>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CalculationOutput {
+    pub operation: &'static str,
+    pub worksheet: String,
+    pub input_rows: usize,
+    pub processed_rows: usize,
+    pub values: CalculationValues,
+    pub header_issues: Vec<HeaderIssue>,
+    pub warnings: Vec<String>,
+}
+
+pub async fn calculate_file(
+    path: PathBuf,
+    file_name: String,
+    max_file_size_bytes: u64,
+    concurrency: Arc<Semaphore>,
+    config: CalculationConfig,
+) -> Result<CalculationOutput, AppError> {
+    let permit = concurrency
+        .acquire_owned()
+        .await
+        .map_err(|error| processing_error(error.to_string()))?;
+    let policy = crate::validation::FileValidationPolicy {
+        max_file_size_bytes,
+        allowed_formats: vec![
+            crate::validation::FileFormat::Csv,
+            crate::validation::FileFormat::Xls,
+            crate::validation::FileFormat::Xlsx,
+        ],
+    };
+    let validated = crate::validation::validate_file(&path, &file_name, &policy).await?;
+    let format = match validated.format {
+        crate::validation::FileFormat::Csv => InputFormat::Csv,
+        crate::validation::FileFormat::Xls => InputFormat::Xls,
+        crate::validation::FileFormat::Xlsx => InputFormat::Xlsx,
+        _ => return Err(invalid_request("file", "format is not supported")),
+    };
+
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        calculate_validated_file(&path, format, &config)
+    })
+    .await
+    .map_err(|error| processing_error(error.to_string()))?
+}
+
+fn calculate_validated_file(
+    path: &std::path::Path,
+    format: InputFormat,
+    config: &CalculationConfig,
+) -> Result<CalculationOutput, AppError> {
+    let input = read_input(path, format)?;
+    let worksheet = match &config.worksheet {
+        Some(name) => input
+            .worksheets
+            .iter()
+            .find(|worksheet| worksheet.name == *name)
+            .ok_or_else(|| invalid_request("worksheet", "worksheet was not found"))?,
+        None => input
+            .worksheets
+            .first()
+            .ok_or_else(|| invalid_request("worksheet", "input contains no worksheets"))?,
+    };
+    let table = &worksheet.table;
+    let header_issues = inspect_headers(table, config.has_headers);
+    let first_data_row = usize::from(config.has_headers && !table.rows.is_empty());
+    let input_rows = table.rows.len().saturating_sub(first_data_row);
+    let mut warnings = Vec::new();
+    if !header_issues.issues.is_empty() {
+        warnings.push("worksheet contains blank or duplicate headers".to_owned());
+    }
+
+    let result = match &config.operation {
+        CalculationOperation::Aggregate { metric, column } => {
+            let column =
+                resolve_column("spreadsheet.calculator", table, column, config.has_headers)?;
+            let values = column_values(table, column, first_data_row);
+            let result = aggregate(&values, *metric, config.numeric_policy)?;
+            if result.skipped_values > 0 {
+                warnings.push(format!(
+                    "{} blank or invalid values were skipped",
+                    result.skipped_values
+                ));
+            }
+            (
+                aggregate_id(*metric),
+                result.processed_values,
+                CalculationValues::Scalar(result.value),
+            )
+        }
+        CalculationOperation::Pairwise {
+            metric,
+            left,
+            right,
+        } => {
+            let left = resolve_column("spreadsheet.calculator", table, left, config.has_headers)?;
+            let right = resolve_column("spreadsheet.calculator", table, right, config.has_headers)?;
+            let left_values = column_values(table, left, first_data_row);
+            let right_values = column_values(table, right, first_data_row);
+            let values = pairwise(&left_values, &right_values, *metric, config.numeric_policy)?;
+            let processed = values.iter().flatten().count();
+            if processed < values.len() {
+                warnings.push(format!(
+                    "{} rows with blank or invalid values were skipped",
+                    values.len() - processed
+                ));
+            }
+            (
+                pairwise_id(*metric),
+                processed,
+                CalculationValues::Rows(values),
+            )
+        }
+        CalculationOperation::RunningTotal { column } => {
+            let column =
+                resolve_column("spreadsheet.calculator", table, column, config.has_headers)?;
+            let values = column_values(table, column, first_data_row);
+            let results = running_total(&values, config.numeric_policy)?;
+            let processed = results.iter().flatten().count();
+            if processed < results.len() {
+                warnings.push(format!(
+                    "{} rows with blank or invalid values were skipped",
+                    results.len() - processed
+                ));
+            }
+            ("running_total", processed, CalculationValues::Rows(results))
+        }
+        CalculationOperation::Ranking { column, order } => {
+            let column =
+                resolve_column("spreadsheet.calculator", table, column, config.has_headers)?;
+            let values = column_values(table, column, first_data_row);
+            let results = rank(&values, *order, config.numeric_policy)?;
+            let processed = results.iter().flatten().count();
+            if processed < results.len() {
+                warnings.push(format!(
+                    "{} rows with blank or invalid values were skipped",
+                    results.len() - processed
+                ));
+            }
+            ("ranking", processed, CalculationValues::Ranks(results))
+        }
+        CalculationOperation::WeightedAverage {
+            value_column,
+            weight_column,
+        } => {
+            let value_column = resolve_column(
+                "spreadsheet.calculator",
+                table,
+                value_column,
+                config.has_headers,
+            )?;
+            let weight_column = resolve_column(
+                "spreadsheet.calculator",
+                table,
+                weight_column,
+                config.has_headers,
+            )?;
+            let values = column_values(table, value_column, first_data_row);
+            let weights = column_values(table, weight_column, first_data_row);
+            let result = weighted_average(&values, &weights, config.numeric_policy)?;
+            if result.skipped_values > 0 {
+                warnings.push(format!(
+                    "{} blank or invalid value/weight pairs were skipped",
+                    result.skipped_values
+                ));
+            }
+            (
+                "weighted_average",
+                result.processed_values,
+                CalculationValues::Scalar(result.value),
+            )
+        }
+        CalculationOperation::ConditionalAggregate {
+            metric,
+            value_column,
+            conditions,
+        } => {
+            let value_column = value_column
+                .as_ref()
+                .map(|column| {
+                    resolve_column("spreadsheet.calculator", table, column, config.has_headers)
+                })
+                .transpose()?;
+            let result = conditional::conditional_aggregate(
+                table,
+                first_data_row,
+                conditions,
+                *metric,
+                value_column,
+                config.numeric_policy,
+            )?;
+            (
+                match metric {
+                    ConditionalMetric::Count => "conditional_count",
+                    ConditionalMetric::Sum => "conditional_sum",
+                    ConditionalMetric::Average => "conditional_average",
+                },
+                result.processed_values,
+                CalculationValues::Scalar(result.value),
+            )
+        }
+        CalculationOperation::PercentageByCondition { conditions } => {
+            let value = conditional::percentage_by_condition(table, first_data_row, conditions)?;
+            (
+                "percentage_by_condition",
+                input_rows,
+                CalculationValues::Scalar(value),
+            )
+        }
+        CalculationOperation::ConditionalRanking {
+            value_column,
+            conditions,
+            order,
+        } => {
+            let value_column = resolve_column(
+                "spreadsheet.calculator",
+                table,
+                value_column,
+                config.has_headers,
+            )?;
+            let values = conditional::conditional_rank(
+                table,
+                first_data_row,
+                value_column,
+                conditions,
+                *order,
+                config.numeric_policy,
+            )?;
+            let processed = values.iter().flatten().count();
+            (
+                "conditional_ranking",
+                processed,
+                CalculationValues::Ranks(values),
+            )
+        }
+        CalculationOperation::CategoryAnalysis {
+            group_by,
+            value_column,
+            missing_policy,
+            normalization,
+            mappings,
+            rare_count_below,
+        } => {
+            let group_by = group_by
+                .iter()
+                .map(|column| {
+                    resolve_column("spreadsheet.calculator", table, column, config.has_headers)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let value_column = value_column
+                .as_ref()
+                .map(|column| {
+                    resolve_column("spreadsheet.calculator", table, column, config.has_headers)
+                })
+                .transpose()?;
+            let groups = categorical::group_by(
+                table,
+                first_data_row,
+                &group_by,
+                value_column,
+                *missing_policy,
+                normalization,
+                mappings,
+                *rare_count_below,
+            )?;
+            let processed = groups.iter().map(|group| group.count).sum();
+            (
+                "category_analysis",
+                processed,
+                CalculationValues::Groups(groups),
+            )
+        }
+        CalculationOperation::UniqueCategoryCount {
+            column,
+            missing_policy,
+            normalization,
+        } => {
+            let column =
+                resolve_column("spreadsheet.calculator", table, column, config.has_headers)?;
+            let count = categorical::unique_category_count(
+                table,
+                first_data_row,
+                column,
+                *missing_policy,
+                normalization,
+            )?;
+            (
+                "unique_category_count",
+                input_rows,
+                CalculationValues::Scalar(Some(count as f64)),
+            )
+        }
+        CalculationOperation::CategoryEncoding {
+            column,
+            normalization,
+            mappings,
+        } => {
+            let column =
+                resolve_column("spreadsheet.calculator", table, column, config.has_headers)?;
+            let values = column_values(table, column, first_data_row);
+            let encoded = categorical::encode_categories(&values, normalization, mappings);
+            let processed = encoded.iter().flatten().count();
+            (
+                "category_encoding",
+                processed,
+                CalculationValues::Encodings(encoded),
+            )
+        }
+    };
+
+    Ok(CalculationOutput {
+        operation: result.0,
+        worksheet: worksheet.name.clone(),
+        input_rows,
+        processed_rows: result.1,
+        values: result.2,
+        header_issues: header_issues.issues,
+        warnings,
+    })
+}
+
+fn column_values(
+    table: &crate::engines::tabular::Table,
+    column: usize,
+    first_data_row: usize,
+) -> Vec<&crate::engines::tabular::CellValue> {
+    table.rows[first_data_row..]
+        .iter()
+        .map(|row| &row[column])
+        .collect()
+}
+
+fn aggregate_id(metric: AggregateMetric) -> &'static str {
+    match metric {
+        AggregateMetric::Sum => "sum",
+        AggregateMetric::Average => "average",
+        AggregateMetric::Minimum => "minimum",
+        AggregateMetric::Maximum => "maximum",
+        AggregateMetric::CountNumeric => "count_numeric",
+        AggregateMetric::CountNonEmpty => "count_non_empty",
+        AggregateMetric::VariancePopulation => "variance_population",
+        AggregateMetric::VarianceSample => "variance_sample",
+        AggregateMetric::StandardDeviationPopulation => "standard_deviation_population",
+        AggregateMetric::StandardDeviationSample => "standard_deviation_sample",
+    }
+}
+
+fn pairwise_id(metric: PairwiseMetric) -> &'static str {
+    match metric {
+        PairwiseMetric::Difference => "difference",
+        PairwiseMetric::Multiplication => "multiplication",
+        PairwiseMetric::Division => "division",
+        PairwiseMetric::Percentage => "percentage",
+    }
+}
+
+fn invalid_request(parameter: &str, detail: &str) -> AppError {
+    AppError::InvalidParameters {
+        parameter: parameter.to_owned(),
+        detail: format!("spreadsheet.calculator: {detail}"),
+    }
+}
+
+fn processing_error(detail: String) -> AppError {
+    AppError::Processing {
+        task_type: "spreadsheet.calculator".to_owned(),
+        detail,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    use rust_xlsxwriter::Workbook;
+
+    use super::{
+        calculate_file, calculate_validated_file, AggregateMetric, CalculationConfig,
+        CalculationOperation, CalculationValues, ColumnSelector, InputFormat, NumericPolicy,
+    };
+
+    struct TestFile(PathBuf);
+
+    impl TestFile {
+        fn new(extension: &str) -> Self {
+            static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+            Self(std::env::temp_dir().join(format!(
+                "filework-calculator-service-{}-{}.{}",
+                std::process::id(),
+                NEXT_ID.fetch_add(1, Ordering::Relaxed),
+                extension
+            )))
+        }
+    }
+
+    impl Drop for TestFile {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn calculates_from_a_validated_csv_file_using_a_named_column() {
+        let file = TestFile::new("csv");
+        fs::write(&file.0, "Department,Salary\nIT,30000\nHR,25000\nIT,40000\n")
+            .expect("CSV fixture should be written");
+        let config = CalculationConfig {
+            worksheet: None,
+            has_headers: true,
+            numeric_policy: NumericPolicy::default(),
+            operation: CalculationOperation::Aggregate {
+                metric: AggregateMetric::Sum,
+                column: ColumnSelector::Name("Salary".to_owned()),
+            },
+        };
+
+        let result = calculate_file(
+            file.0.clone(),
+            "input.csv".to_owned(),
+            crate::config::DEFAULT_MAX_FILE_SIZE_BYTES,
+            std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            config,
+        )
+        .await
+        .expect("CSV calculation should succeed");
+
+        assert_eq!(result.operation, "sum");
+        assert_eq!(result.worksheet, "Sheet1");
+        assert_eq!(result.input_rows, 3);
+        assert_eq!(result.processed_rows, 3);
+        assert_eq!(result.values, CalculationValues::Scalar(Some(95000.0)));
+    }
+
+    #[tokio::test]
+    async fn calculates_from_a_validated_xlsx_file_and_selected_worksheet() {
+        let file = TestFile::new("xlsx");
+        let mut workbook = Workbook::new();
+        let worksheet = workbook.add_worksheet();
+        worksheet
+            .set_name("Sales")
+            .expect("worksheet name should be valid");
+        worksheet
+            .write_string(0, 0, "Amount")
+            .expect("header should be written");
+        worksheet
+            .write_number(1, 0, 15.5)
+            .expect("first value should be written");
+        worksheet
+            .write_number(2, 0, 4.5)
+            .expect("second value should be written");
+        workbook
+            .save(&file.0)
+            .expect("workbook fixture should be saved");
+        let config = CalculationConfig {
+            worksheet: Some("Sales".to_owned()),
+            has_headers: true,
+            numeric_policy: NumericPolicy::default(),
+            operation: CalculationOperation::Aggregate {
+                metric: AggregateMetric::Average,
+                column: ColumnSelector::Name("Amount".to_owned()),
+            },
+        };
+
+        let result = calculate_file(
+            file.0.clone(),
+            "input.xlsx".to_owned(),
+            crate::config::DEFAULT_MAX_FILE_SIZE_BYTES,
+            std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            config,
+        )
+        .await
+        .expect("XLSX calculation should succeed");
+
+        assert_eq!(result.worksheet, "Sales");
+        assert_eq!(result.input_rows, 2);
+        assert_eq!(result.processed_rows, 2);
+        assert_eq!(result.values, CalculationValues::Scalar(Some(10.0)));
+    }
+
+    #[test]
+    fn rejects_an_unknown_worksheet() {
+        let file = TestFile::new("csv");
+        fs::write(&file.0, "amount\n1\n").expect("CSV fixture should be written");
+        let config = CalculationConfig {
+            worksheet: Some("Missing".to_owned()),
+            has_headers: true,
+            numeric_policy: NumericPolicy::default(),
+            operation: CalculationOperation::Aggregate {
+                metric: AggregateMetric::Sum,
+                column: ColumnSelector::Index(1),
+            },
+        };
+
+        assert!(calculate_validated_file(&file.0, InputFormat::Csv, &config).is_err());
+    }
+}

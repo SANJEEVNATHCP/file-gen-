@@ -3,23 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#F7F8FA" id="theme-color-meta">
-  <meta name="description" content="Every file task in one simple workspace. Select files locally to preview and explore the tools FileFlow is built around.">
+  <meta name="theme-color" content="#F7F9FC">
+  <meta name="description" content="Convert, organize and prepare your everyday files with simple, affordable tools. Select files locally to preview in FileFlow.">
   <title>FileFlow — Every file task. One simple workspace.</title>
-  <script>
-    (() => {
-      let theme;
-      try {
-        theme = localStorage.getItem("fileflow-theme");
-      } catch {
-        theme = null;
-      }
-      if (theme !== "light" && theme !== "dark") {
-        theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-      }
-      document.documentElement.dataset.theme = theme;
-    })();
-  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
   <script src="app.js" defer></script>
 </head>
@@ -41,24 +30,12 @@
 
       <nav class="desktop-nav" aria-label="Main navigation">
         <a class="nav-link" href="#home" aria-current="page">Home</a>
-        <span class="nav-link is-unavailable" aria-disabled="true" title="All tasks page is coming soon">All tasks</span>
-        <span class="nav-link is-unavailable" aria-disabled="true" title="History is coming soon">History</span>
+        <a class="nav-link" href="all-tasks.html">All tasks</a>
+        <a class="nav-link" href="workflow.html">Docs Workflow</a>
         <a class="nav-link" href="#faq">Help</a>
       </nav>
 
       <div class="header-actions">
-        <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch to dark theme" title="Switch to dark theme">
-          <span class="theme-toggle-track" aria-hidden="true">
-            <svg class="theme-icon icon-moon" viewBox="0 0 20 20" fill="none">
-              <path d="M16.4 12.35A6.8 6.8 0 0 1 7.65 3.6a6.8 6.8 0 1 0 8.75 8.75Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
-            </svg>
-            <svg class="theme-icon icon-sun" viewBox="0 0 20 20" fill="none">
-              <circle cx="10" cy="10" r="3.2" stroke="currentColor" stroke-width="1.5"/>
-              <path d="M10 2.5v1.4m0 12.2v1.4M17.5 10h-1.4M3.9 10H2.5m12.8-5.3-1 1m-8.6 8.6-1 1m10.6 0-1-1m-8.6-8.6-1-1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-            </svg>
-          </span>
-          <span class="theme-label" id="theme-label">Dark</span>
-        </button>
         <button class="mobile-nav-toggle" id="mobile-nav-toggle" type="button" aria-label="Open navigation menu" aria-expanded="false" aria-controls="mobile-menu">
           <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
             <path d="M3 5.5h14M3 10h14M3 14.5h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
@@ -80,171 +57,238 @@
       </div>
       <nav class="mobile-nav" aria-label="Mobile navigation">
         <a class="nav-link" href="#home" aria-current="page">Home</a>
-        <span class="nav-link is-unavailable" aria-disabled="true">All tasks <span class="availability-label">Coming soon</span></span>
-        <span class="nav-link is-unavailable" aria-disabled="true">History <span class="availability-label">Coming soon</span></span>
+        <a class="nav-link" href="all-tasks.html">All tasks <span class="availability-label">60 tools</span></a>
+        <a class="nav-link" href="workflow.html">Docs Workflow <span class="availability-label">Studio</span></a>
         <a class="nav-link" href="#faq">Help</a>
       </nav>
     </div>
   </dialog>
 
   <main id="main-content">
-    <div class="shell">
-      <section class="hero" id="home" aria-labelledby="page-title">
-        <div class="hero-grid">
-          <div class="hero-content">
-            <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>YOUR EVERYDAY FILE WORKSPACE</p>
-            <h1 id="page-title">Every file task. <span>One simple workspace.</span></h1>
-            <p class="hero-copy">A focused workspace for PDFs, spreadsheets, documents, and images. Select files locally to preview them in your browser, then explore the everyday tools FileFlow is built around.</p>
-            <div class="hero-actions">
-              <a class="button-secondary" id="hero-explore-tools" href="#popular-tasks">
-                Explore tools
-                <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                  <path d="M4 10h12m-5-5 5 5-5 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
-              </a>
-              <button class="button-primary" id="hero-choose-files" type="button">
-                <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                  <path d="M10 12.5V4m0 0L6.75 7.25M10 4l3.25 3.25M4.5 12.75v2a1.25 1.25 0 0 0 1.25 1.25h8.5a1.25 1.25 0 0 0 1.25-1.25v-2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
-                Choose files
-              </button>
-            </div>
-            <p class="hero-support">
-              <span>PDF, Word, Excel, CSV, JPG, PNG, WebP</span>
-              <span class="hero-support-sep" aria-hidden="true">·</span>
-              <span>Up to 20 MB per file</span>
-              <span class="hero-support-sep" aria-hidden="true">·</span>
-              <span>Local preview only</span>
-            </p>
+    <section class="hero-band" id="home" aria-labelledby="page-title">
+      <div class="shell hero-grid">
+        <div class="hero-content">
+          <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>YOUR EVERYDAY FILE WORKSPACE</p>
+          <h1 id="page-title">Every file task.<br><span>One simple workspace.</span></h1>
+          <p class="hero-copy">Convert, organize and prepare your everyday files with simple, affordable tools.</p>
+          <div class="hero-actions">
+            <a class="button-primary" id="hero-explore-tools" href="#popular-tasks">
+              Explore tools
+              <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M4 10h12m-5-5 5 5-5 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </a>
+            <button class="button-secondary" id="hero-choose-files" type="button">
+              <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M10 12.5V4m0 0L6.75 7.25M10 4l3.25 3.25M4.5 12.75v2a1.25 1.25 0 0 0 1.25 1.25h8.5a1.25 1.25 0 0 0 1.25-1.25v-2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              Choose files
+            </button>
           </div>
-
-          <div class="hero-visual" aria-hidden="true">
-            <div class="workspace-canvas">
-              <div class="workspace-bar">
-                <div class="workspace-dots">
-                  <span></span><span></span><span></span>
-                </div>
-                <span class="workspace-title">FileFlow Workspace</span>
-                <span class="workspace-badge">Local ready</span>
-              </div>
-
-              <div class="workspace-stage">
-                <div class="ws-card ws-card-sheet">
-                  <div class="ws-card-head">
-                    <span class="ws-icon ws-icon-sheet">
-                      <svg viewBox="0 0 24 24" fill="none"><rect x="4" y="3.5" width="16" height="17" rx="2" stroke="currentColor" stroke-width="1.6"/><path d="M4.5 8.5h15m-15 5h15M10 8.5V20m5-11.5V20" stroke="currentColor" stroke-width="1.35"/></svg>
-                    </span>
-                    <div class="ws-card-info">
-                      <span class="ws-card-name">Budget_2026.xlsx</span>
-                      <span class="ws-card-meta">840 KB · Spreadsheet</span>
-                    </div>
-                  </div>
-                  <div class="ws-sheet-rows">
-                    <span></span><span></span><span></span>
-                    <span></span><span></span><span></span>
-                  </div>
-                </div>
-
-                <div class="ws-card ws-card-image">
-                  <div class="ws-card-head">
-                    <span class="ws-icon ws-icon-image">
-                      <svg viewBox="0 0 24 24" fill="none"><rect x="3.5" y="4.5" width="17" height="15" rx="2" stroke="currentColor" stroke-width="1.6"/><circle cx="9" cy="9.5" r="1.5" stroke="currentColor" stroke-width="1.4"/><path d="m5.5 17 4.2-4 2.8 2 2.5-2.5 3.5 3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                    </span>
-                    <div class="ws-card-info">
-                      <span class="ws-card-name">Product_Shot.png</span>
-                      <span class="ws-card-meta">1.8 MB · 2400 × 1600</span>
-                    </div>
-                  </div>
-                  <div class="ws-image-frame">
-                    <span class="ws-image-sun"></span>
-                    <span class="ws-image-hill"></span>
-                  </div>
-                </div>
-
-                <div class="ws-card ws-card-doc">
-                  <div class="ws-card-head">
-                    <span class="ws-icon ws-icon-doc">
-                      <svg viewBox="0 0 24 24" fill="none"><path d="M6 3.5h8l4 4v13H6v-17Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M14 4v4h4M9 12h6m-6 3h5m-5 3h3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-                    </span>
-                    <div class="ws-card-info">
-                      <span class="ws-card-name">Application_CV.docx</span>
-                      <span class="ws-card-meta">410 KB · Document</span>
-                    </div>
-                  </div>
-                  <div class="ws-doc-lines">
-                    <span></span><span></span><span></span>
-                  </div>
-                </div>
-
-                <div class="ws-card ws-card-pdf is-featured">
-                  <div class="ws-card-head">
-                    <span class="ws-icon ws-icon-pdf">
-                      <svg viewBox="0 0 24 24" fill="none"><path d="M6 3.5h8l4 4v13H6v-17Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M14 4v4h4M9 13h6m-6 3h4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-                    </span>
-                    <div class="ws-card-info">
-                      <span class="ws-card-name">Q4_Report.pdf</span>
-                      <span class="ws-card-meta">2.4 MB · 14 pages</span>
-                    </div>
-                    <span class="ws-card-pill">PDF</span>
-                  </div>
-                  <div class="ws-pdf-bar">
-                    <span class="ws-pdf-progress"></span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="upload-section" id="upload-section" aria-labelledby="upload-title">
-        <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-labelledby="upload-title" aria-describedby="upload-subtitle">
-          <span class="upload-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none">
-              <path d="M12 15V4m0 0L8 8m4-4 4 4M5 14v4.25c0 .97.78 1.75 1.75 1.75h10.5c.97 0 1.75-.78 1.75-1.75V14" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-          </span>
-          <h2 class="drop-title" id="upload-title">Drop your files here</h2>
-          <p class="drop-subtitle" id="upload-subtitle">Choose a file from your device to get started.</p>
-          <span class="button-primary browse-label">Browse files</span>
-          <span class="file-formats">PDF, Word, Excel, CSV, JPG, PNG, or WebP · Up to 20 MB per file</span>
-        </div>
-        <input class="file-picker" id="file-input" type="file" tabindex="-1" aria-hidden="true" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.jpg,.jpeg,.png,.webp">
-
-        <div class="selected-files" id="selected-files" hidden>
-          <div class="selected-files-heading">
-            <h3>Selected files</h3>
-            <span class="file-count" id="file-count">0 files</span>
-          </div>
-          <ul class="file-list" id="file-list" aria-label="Selected files"></ul>
-        </div>
-        <p class="file-message" id="file-message" role="status" aria-live="polite" aria-atomic="true"></p>
-
-        <div class="upload-footer">
-          <p class="local-note">
-            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-              <path d="M6 8V6.25a4 4 0 0 1 8 0V8m-9.25 0h10.5v8.25H4.75V8Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
-              <circle cx="10" cy="12" r="1" fill="currentColor"/>
-            </svg>
-            <span>Local preview only. Selected files stay on your device; server uploads and processing are not connected.</span>
+          <p class="hero-support">
+            <span>PDF, Word, Excel, CSV, JPG, PNG, WebP</span>
+            <span class="hero-support-sep" aria-hidden="true">·</span>
+            <span>Up to 20 MB per file</span>
+            <span class="hero-support-sep" aria-hidden="true">·</span>
+            <span>Local preview only</span>
           </p>
-          <button class="button-ghost" id="browse-tasks-button" type="button">
-            Browse popular tasks
-            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-              <path d="M4 10h12m-5-5 5 5-5 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-          </button>
         </div>
-      </section>
 
-      <section class="content-section popular-section" id="popular-tasks" aria-labelledby="tasks-title">
+        <div class="hero-visual" aria-hidden="true">
+          <div class="workspace-tray">
+            <div class="workspace-tray-bar">
+              <div class="workspace-dots">
+                <span></span><span></span><span></span>
+              </div>
+              <span class="workspace-tray-title">Workspace preview</span>
+              <span class="workspace-tray-pill">4 formats</span>
+            </div>
+
+            <div class="workspace-cards-grid">
+              <div class="ws-card ws-card-excel">
+                <div class="ws-card-head">
+                  <span class="ws-icon ws-icon-sheet">
+                    <svg viewBox="0 0 24 24" fill="none"><rect x="4" y="3.5" width="16" height="17" rx="2" stroke="currentColor" stroke-width="1.6"/><path d="M4.5 8.5h15m-15 5h15M10 8.5V20m5-11.5V20" stroke="currentColor" stroke-width="1.35"/></svg>
+                  </span>
+                  <div class="ws-card-info">
+                    <span class="ws-card-name">Budget_2026.xlsx</span>
+                    <span class="ws-card-meta">840 KB · Excel</span>
+                  </div>
+                  <span class="ws-ext-pill ws-ext-sheet">XLSX</span>
+                </div>
+                <div class="ws-sheet-table">
+                  <div class="ws-sheet-row ws-sheet-header">
+                    <span>Item</span><span>Q1</span><span>Q2</span>
+                  </div>
+                  <div class="ws-sheet-row">
+                    <span class="ws-cell-bar"></span><span>12.4k</span><span class="ws-cell-up">+18%</span>
+                  </div>
+                  <div class="ws-sheet-row">
+                    <span class="ws-cell-bar is-short"></span><span>8.9k</span><span class="ws-cell-up">+11%</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="ws-card ws-card-image">
+                <div class="ws-card-head">
+                  <span class="ws-icon ws-icon-image">
+                    <svg viewBox="0 0 24 24" fill="none"><rect x="3.5" y="4.5" width="17" height="15" rx="2" stroke="currentColor" stroke-width="1.6"/><circle cx="9" cy="9.5" r="1.5" stroke="currentColor" stroke-width="1.4"/><path d="m5.5 17 4.2-4 2.8 2 2.5-2.5 3.5 3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </span>
+                  <div class="ws-card-info">
+                    <span class="ws-card-name">Product_Shot.png</span>
+                    <span class="ws-card-meta">1.8 MB · 2400×1600</span>
+                  </div>
+                </div>
+                <div class="ws-image-frame">
+                  <svg class="ws-image-art" viewBox="0 0 220 72" preserveAspectRatio="none">
+                    <defs>
+                      <linearGradient id="ws-sky" x1="0" y1="0" x2="1" y2="1">
+                        <stop offset="0%" stop-color="#EEF2FF"/>
+                        <stop offset="55%" stop-color="#E0E7FF"/>
+                        <stop offset="100%" stop-color="#DDD6FE"/>
+                      </linearGradient>
+                      <linearGradient id="ws-mtn1" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stop-color="#8B5CF6" stop-opacity=".42"/>
+                        <stop offset="100%" stop-color="#6366F1" stop-opacity=".18"/>
+                      </linearGradient>
+                      <linearGradient id="ws-mtn2" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stop-color="#7C3AED" stop-opacity=".62"/>
+                        <stop offset="100%" stop-color="#4F46E5" stop-opacity=".35"/>
+                      </linearGradient>
+                    </defs>
+                    <rect width="220" height="72" fill="url(#ws-sky)"/>
+                    <circle cx="42" cy="22" r="9" fill="#FFFFFF" fill-opacity=".85"/>
+                    <path d="M0 56 Q55 24 115 48 T220 34 V72 H0 Z" fill="url(#ws-mtn1)"/>
+                    <path d="M0 64 Q70 36 145 56 T220 46 V72 H0 Z" fill="url(#ws-mtn2)"/>
+                  </svg>
+                  <span class="ws-image-badge">PNG · HD</span>
+                </div>
+              </div>
+
+              <div class="ws-card ws-card-word">
+                <div class="ws-card-head">
+                  <span class="ws-icon ws-icon-doc">
+                    <svg viewBox="0 0 24 24" fill="none"><path d="M6 3.5h8l4 4v13H6v-17Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M14 4v4h4M9 12h6m-6 3h5m-5 3h3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                  </span>
+                  <div class="ws-card-info">
+                    <span class="ws-card-name">Proposal_Draft.docx</span>
+                    <span class="ws-card-meta">410 KB · 6 pages</span>
+                  </div>
+                  <span class="ws-ext-pill ws-ext-doc">DOCX</span>
+                </div>
+                <div class="ws-doc-preview">
+                  <span class="ws-doc-heading"></span>
+                  <span class="ws-doc-line"></span>
+                  <span class="ws-doc-line is-mid"></span>
+                </div>
+              </div>
+
+              <div class="ws-card ws-card-pdf is-featured">
+                <div class="ws-card-head">
+                  <span class="ws-icon ws-icon-pdf">
+                    <svg viewBox="0 0 24 24" fill="none"><path d="M6 3.5h8l4 4v13H6v-17Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M14 4v4h4M9 13h6m-6 3h4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                  </span>
+                  <div class="ws-card-info">
+                    <span class="ws-card-name">Q4_Report.pdf</span>
+                    <span class="ws-card-meta">2.4 MB · 14 pages</span>
+                  </div>
+                  <span class="ws-card-pill">PDF</span>
+                </div>
+                <div class="ws-pdf-preview">
+                  <div class="ws-pdf-thumb">
+                    <span></span><span></span><span></span>
+                  </div>
+                  <div class="ws-pdf-details">
+                    <span class="ws-pdf-status">
+                      <svg viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.4"/><path d="m5.5 8.2 1.7 1.7 3.3-3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                      Ready in workspace
+                    </span>
+                    <span class="ws-pdf-sub">Local preview</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="upload-band" id="upload-section" aria-labelledby="upload-title">
+      <div class="shell">
+        <div class="upload-panel">
+          <div class="upload-panel-bar">
+            <div class="upload-panel-title">
+              <span class="upload-status-dot" aria-hidden="true"></span>
+              <span>Local file preview</span>
+            </div>
+            <div class="upload-panel-limits" aria-hidden="true">
+              <span class="upload-limit-pill">20 MB per file</span>
+              <span class="upload-limit-pill is-accent">No server upload</span>
+            </div>
+          </div>
+
+          <div class="upload-panel-body">
+            <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-labelledby="upload-title" aria-describedby="upload-subtitle">
+              <span class="upload-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none">
+                  <path d="M12 15V4m0 0L8 8m4-4 4 4M5 14v4.25c0 .97.78 1.75 1.75 1.75h10.5c.97 0 1.75-.78 1.75-1.75V14" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </span>
+              <h2 class="drop-title" id="upload-title">Drop your files here</h2>
+              <p class="drop-subtitle" id="upload-subtitle">Choose a file from your device to get started.</p>
+              <span class="button-primary browse-label">
+                <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <path d="M3.5 6.25A1.75 1.75 0 0 1 5.25 4.5h3.17c.46 0 .9.18 1.23.51l.84.84c.19.19.44.3.71.3h3.55A1.75 1.75 0 0 1 16.5 7.9v6.35A1.75 1.75 0 0 1 14.75 16h-9.5A1.75 1.75 0 0 1 3.5 14.25v-8Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+                </svg>
+                Browse files
+              </span>
+              <div class="file-formats-row" aria-label="Supported formats: PDF, Word, Excel, CSV, JPG, PNG, WebP">
+                <span class="format-chip is-pdf">PDF</span>
+                <span class="format-chip is-doc">DOCX</span>
+                <span class="format-chip is-sheet">XLSX / CSV</span>
+                <span class="format-chip is-image">JPG / PNG / WebP</span>
+              </div>
+            </div>
+            <input class="file-picker" id="file-input" type="file" tabindex="-1" aria-hidden="true" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.jpg,.jpeg,.png,.webp">
+
+            <div class="selected-files" id="selected-files" hidden>
+              <div class="selected-files-heading">
+                <h3>Selected files</h3>
+                <span class="file-count" id="file-count">0 files</span>
+              </div>
+              <ul class="file-list" id="file-list" aria-label="Selected files"></ul>
+            </div>
+            <p class="file-message" id="file-message" role="status" aria-live="polite" aria-atomic="true"></p>
+          </div>
+
+          <div class="upload-footer">
+            <p class="local-note">
+              <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M6 8V6.25a4 4 0 0 1 8 0V8m-9.25 0h10.5v8.25H4.75V8Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+                <circle cx="10" cy="12" r="1" fill="currentColor"/>
+              </svg>
+              <span>Local preview only. Selected files stay on your device; server uploads and processing are not connected.</span>
+            </p>
+            <button class="button-ghost" id="browse-tasks-button" type="button">
+              Browse popular tasks
+              <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M4 10h12m-5-5 5 5-5 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="tasks-band" id="popular-tasks" aria-labelledby="tasks-title">
+      <div class="shell">
         <div class="section-heading">
           <div>
             <p class="section-kicker">Everyday tools</p>
             <h2 id="tasks-title" tabindex="-1">Popular tasks</h2>
             <p>Explore the six core workflows FileFlow is being shaped around.</p>
           </div>
-          <span class="section-meta">6 featured tools</span>
+          <a class="section-meta section-meta-link" href="all-tasks.html">View all 60 tools →</a>
         </div>
         <div class="task-grid">
           <button class="task-card" type="button" aria-pressed="false" data-task="PDF Compression" data-category="pdf">
@@ -309,113 +353,117 @@
           </button>
         </div>
         <p class="task-status" id="task-status" role="status" aria-live="polite" aria-atomic="true">Selecting a task only changes this page preview. File processing is not connected yet.</p>
-      </section>
+      </div>
+    </section>
 
-      <section class="content-section categories-section" aria-labelledby="categories-title">
-        <div class="section-heading">
-          <div>
-            <p class="section-kicker">Made for everyday work</p>
-            <h2 id="categories-title">A few ways to work with files</h2>
-            <p>FileFlow is being shaped around the file types you use most.</p>
+    <div class="lower-band">
+      <div class="shell">
+        <section class="content-section categories-section" aria-labelledby="categories-title">
+          <div class="section-heading">
+            <div>
+              <p class="section-kicker">Made for everyday work</p>
+              <h2 id="categories-title">A few ways to work with files</h2>
+              <p>FileFlow is being shaped around the file types you use most.</p>
+            </div>
           </div>
-        </div>
-        <div class="category-grid">
-          <article class="category-item">
-            <span class="category-icon icon-pdf" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none"><path d="M6 3.5h8l4 4v13H6v-17Z" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/><path d="M14 4v4h4M9 13h6m-6 3h4" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>
-            </span>
-            <h3>PDF tools</h3>
-            <p>Compress, combine, and organize documents.</p>
-          </article>
-          <article class="category-item">
-            <span class="category-icon icon-image" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none"><rect x="3.5" y="4.5" width="17" height="15" rx="2" stroke="currentColor" stroke-width="1.55"/><circle cx="9" cy="9.5" r="1.5" stroke="currentColor" stroke-width="1.4"/><path d="m5.5 17 4.2-4 2.8 2 2.5-2.5 3.5 3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </span>
-            <h3>Photos &amp; images</h3>
-            <p>Resize and prepare pictures for their next use.</p>
-          </article>
-          <article class="category-item">
-            <span class="category-icon icon-sheet" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none"><rect x="4" y="3.5" width="16" height="17" rx="2" stroke="currentColor" stroke-width="1.55"/><path d="M4.5 8.5h15m-15 5h15M10 8.5V20m5-11.5V20" stroke="currentColor" stroke-width="1.35"/></svg>
-            </span>
-            <h3>Spreadsheets</h3>
-            <p>Make tables and data easier to work with.</p>
-          </article>
-          <article class="category-item">
-            <span class="category-icon icon-doc" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none"><path d="M6 3.5h8l4 4v13H6v-17Z" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/><path d="M14 4v4h4M9 12h6m-6 3h6m-6 3h4" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>
-            </span>
-            <h3>Documents</h3>
-            <p>Get everyday files ready for sharing and applications.</p>
-          </article>
-        </div>
-      </section>
-
-      <section class="content-section how-section" aria-labelledby="how-title">
-        <div class="section-heading">
-          <div>
-            <p class="section-kicker">Simple by design</p>
-            <h2 id="how-title">How FileFlow will work</h2>
-            <p>This preview shows the first steps. Processing is not available yet.</p>
+          <div class="category-grid">
+            <article class="category-item">
+              <span class="category-icon icon-pdf" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none"><path d="M6 3.5h8l4 4v13H6v-17Z" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/><path d="M14 4v4h4M9 13h6m-6 3h4" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>
+              </span>
+              <h3>PDF tools</h3>
+              <p>Compress, combine, and organize documents.</p>
+            </article>
+            <article class="category-item">
+              <span class="category-icon icon-image" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none"><rect x="3.5" y="4.5" width="17" height="15" rx="2" stroke="currentColor" stroke-width="1.55"/><circle cx="9" cy="9.5" r="1.5" stroke="currentColor" stroke-width="1.4"/><path d="m5.5 17 4.2-4 2.8 2 2.5-2.5 3.5 3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+              <h3>Photos &amp; images</h3>
+              <p>Resize and prepare pictures for their next use.</p>
+            </article>
+            <article class="category-item">
+              <span class="category-icon icon-sheet" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none"><rect x="4" y="3.5" width="16" height="17" rx="2" stroke="currentColor" stroke-width="1.55"/><path d="M4.5 8.5h15m-15 5h15M10 8.5V20m5-11.5V20" stroke="currentColor" stroke-width="1.35"/></svg>
+              </span>
+              <h3>Spreadsheets</h3>
+              <p>Make tables and data easier to work with.</p>
+            </article>
+            <article class="category-item">
+              <span class="category-icon icon-doc" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none"><path d="M6 3.5h8l4 4v13H6v-17Z" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/><path d="M14 4v4h4M9 12h6m-6 3h6m-6 3h4" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>
+              </span>
+              <h3>Documents</h3>
+              <p>Get everyday files ready for sharing and applications.</p>
+            </article>
           </div>
-        </div>
-        <ol class="steps-list">
-          <li class="step-item">
-            <span class="step-number">01</span>
-            <div><h3>Choose a file</h3><p>Select it from your device. It stays in this page preview.</p></div>
-          </li>
-          <li class="step-item">
-            <span class="step-number">02</span>
-            <div><h3>Pick a task</h3><p>Explore the tools FileFlow is being designed to support.</p></div>
-          </li>
-          <li class="step-item">
-            <span class="step-number">03</span>
-            <div><h3>Processing is next</h3><p>Task setup, results, and downloads are not connected yet.</p></div>
-          </li>
-        </ol>
-      </section>
+        </section>
 
-      <section class="content-section terms-section" aria-label="Pricing and file handling">
-        <article class="terms-panel pricing-panel">
-          <p class="section-kicker">Pricing</p>
-          <h2>Checkout isn’t available yet.</h2>
-          <p>Prices and payments have not been configured. No purchase or payment is offered from this page.</p>
-          <span class="terms-status"><span class="status-dot" aria-hidden="true"></span> Not configured</span>
-        </article>
-        <article class="terms-panel privacy-panel">
-          <p class="section-kicker">Your files</p>
-          <h2>Local selection, no upload.</h2>
-          <p>This preview only displays selected file names and sizes in your browser. It does not send files to a server or process their contents.</p>
-          <span class="terms-status"><span class="status-dot" aria-hidden="true"></span> Preview only</span>
-        </article>
-      </section>
-
-      <section class="content-section faq-section" id="faq" aria-labelledby="faq-title">
-        <div class="section-heading">
-          <div>
-            <p class="section-kicker">Good to know</p>
-            <h2 id="faq-title" tabindex="-1">Frequently asked questions</h2>
+        <section class="content-section how-section" aria-labelledby="how-title">
+          <div class="section-heading">
+            <div>
+              <p class="section-kicker">Simple by design</p>
+              <h2 id="how-title">How FileFlow will work</h2>
+              <p>This preview shows the first steps. Processing is not available yet.</p>
+            </div>
           </div>
-        </div>
-        <div class="faq-list">
-          <details class="faq-item">
-            <summary>Are my files uploaded when I select them?</summary>
-            <p>No. File selection stays in this page preview. The page lists file names and sizes; it does not send or process file contents.</p>
-          </details>
-          <details class="faq-item">
-            <summary>Can I run a task or download a result?</summary>
-            <p>Not yet. Processing, task setup, and downloads are not connected to this homepage.</p>
-          </details>
-          <details class="faq-item">
-            <summary>How much does FileFlow cost?</summary>
-            <p>Pricing and checkout have not been configured, so this page does not offer a price or take payments.</p>
-          </details>
-          <details class="faq-item">
-            <summary>Which file types can I select here?</summary>
-            <p>The local preview accepts PDF, DOC, DOCX, XLS, XLSX, CSV, JPG, PNG, and WebP files up to 20 MB each. This browser-side check is for usability only.</p>
-          </details>
-        </div>
-      </section>
+          <ol class="steps-list">
+            <li class="step-item">
+              <span class="step-number">01</span>
+              <div><h3>Choose a file</h3><p>Select it from your device. It stays in this page preview.</p></div>
+            </li>
+            <li class="step-item">
+              <span class="step-number">02</span>
+              <div><h3>Pick a task</h3><p>Explore the tools FileFlow is being designed to support.</p></div>
+            </li>
+            <li class="step-item">
+              <span class="step-number">03</span>
+              <div><h3>Processing is next</h3><p>Task setup, results, and downloads are not connected yet.</p></div>
+            </li>
+          </ol>
+        </section>
+
+        <section class="content-section terms-section" aria-label="Pricing and file handling">
+          <article class="terms-panel pricing-panel">
+            <p class="section-kicker">Pricing</p>
+            <h2>Checkout isn’t available yet.</h2>
+            <p>Prices and payments have not been configured. No purchase or payment is offered from this page.</p>
+            <span class="terms-status"><span class="status-dot" aria-hidden="true"></span> Not configured</span>
+          </article>
+          <article class="terms-panel privacy-panel">
+            <p class="section-kicker">Your files</p>
+            <h2>Local selection, no upload.</h2>
+            <p>This preview only displays selected file names and sizes in your browser. It does not send files to a server or process their contents.</p>
+            <span class="terms-status"><span class="status-dot" aria-hidden="true"></span> Preview only</span>
+          </article>
+        </section>
+
+        <section class="content-section faq-section" id="faq" aria-labelledby="faq-title">
+          <div class="section-heading">
+            <div>
+              <p class="section-kicker">Good to know</p>
+              <h2 id="faq-title" tabindex="-1">Frequently asked questions</h2>
+            </div>
+          </div>
+          <div class="faq-list">
+            <details class="faq-item">
+              <summary>Are my files uploaded when I select them?</summary>
+              <p>No. File selection stays in this page preview. The page lists file names and sizes; it does not send or process file contents.</p>
+            </details>
+            <details class="faq-item">
+              <summary>Can I run a task or download a result?</summary>
+              <p>Not yet. Processing, task setup, and downloads are not connected to this homepage.</p>
+            </details>
+            <details class="faq-item">
+              <summary>How much does FileFlow cost?</summary>
+              <p>Pricing and checkout have not been configured, so this page does not offer a price or take payments.</p>
+            </details>
+            <details class="faq-item">
+              <summary>Which file types can I select here?</summary>
+              <p>The local preview accepts PDF, DOC, DOCX, XLS, XLSX, CSV, JPG, PNG, and WebP files up to 20 MB each. This browser-side check is for usability only.</p>
+            </details>
+          </div>
+        </section>
+      </div>
     </div>
   </main>
 

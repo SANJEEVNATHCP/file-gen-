@@ -5,6 +5,7 @@ pub mod office;
 pub mod pdf;
 pub mod powerpoint;
 pub mod spreadsheet;
+pub mod spreadsheet_calculator;
 pub mod tabular;
 pub mod text;
 pub mod word;

@@ -124,7 +124,7 @@ impl Processor for SpreadsheetProcessor {
     }
 }
 
-type WorkbookData = Vec<(String, Table)>;
+pub(crate) type WorkbookData = Vec<(String, Table)>;
 
 fn execute_task(
     task: SpreadsheetTask,
@@ -235,7 +235,7 @@ fn execute_task(
     })
 }
 
-fn read_workbook(task_id: &str, path: &Path) -> Result<WorkbookData, AppError> {
+pub(crate) fn read_workbook(task_id: &str, path: &Path) -> Result<WorkbookData, AppError> {
     let mut workbook =
         open_workbook_auto(path).map_err(|error| processing_error(task_id, error))?;
     let names = workbook.sheet_names().to_vec();
