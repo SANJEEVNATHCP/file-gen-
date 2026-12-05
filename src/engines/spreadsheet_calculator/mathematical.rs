@@ -262,7 +262,7 @@ pub fn weighted_average(
     })
 }
 
-fn numeric_value(
+pub(super) fn numeric_value(
     value: &CellValue,
     row: usize,
     policy: NumericPolicy,
@@ -295,14 +295,14 @@ fn numeric_value(
     }
 }
 
-fn average(values: &[f64]) -> Option<f64> {
+pub(super) fn average(values: &[f64]) -> Option<f64> {
     if values.is_empty() {
         return None;
     }
     Some(values.iter().sum::<f64>() / values.len() as f64)
 }
 
-fn variance(values: &[f64], sample: bool) -> Option<f64> {
+pub(super) fn variance(values: &[f64], sample: bool) -> Option<f64> {
     if values.is_empty() || (sample && values.len() < 2) {
         return None;
     }

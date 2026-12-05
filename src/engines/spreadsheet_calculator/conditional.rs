@@ -469,10 +469,10 @@ mod tests {
         )
         .expect("conditional count should succeed");
         assert_eq!(count.value, Some(2.0));
-        assert_eq!(
-            percentage_by_condition(&table, 1, &expression).unwrap(),
-            Some(200.0 / 3.0)
-        );
+        let percentage = percentage_by_condition(&table, 1, &expression)
+            .unwrap()
+            .expect("non-empty data should have a percentage");
+        assert!((percentage - 200.0 / 3.0).abs() < 1e-12);
     }
 
     #[test]
