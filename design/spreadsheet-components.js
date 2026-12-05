@@ -76,8 +76,58 @@
     }
   }
 
+  function renderPreviewTable(thead, tbody, previewData, selectedColumnIndex) {
+    if (!previewData || !Array.isArray(previewData.headers)) {
+      thead.replaceChildren();
+      tbody.replaceChildren();
+      return;
+    }
+
+    const headerRow = document.createElement("tr");
+    const numTh = document.createElement("th");
+    numTh.className = "sc-row-num-col";
+    numTh.scope = "col";
+    numTh.textContent = "#";
+    headerRow.append(numTh);
+
+    previewData.headers.forEach((colName, idx) => {
+      const colIndex = idx + 1;
+      const th = document.createElement("th");
+      th.scope = "col";
+      th.dataset.colIndex = String(colIndex);
+      th.tabIndex = 0;
+      th.title = `Select column ${colName || colIndex}`;
+      if (selectedColumnIndex === colIndex) th.classList.add("is-selected-col");
+      th.textContent = colName || `Column ${colIndex}`;
+      headerRow.append(th);
+    });
+    thead.replaceChildren(headerRow);
+
+    const offset = previewData.offset || 0;
+    const rows = Array.isArray(previewData.rows) ? previewData.rows : [];
+    const bodyRows = rows.map((row, rIdx) => {
+      const tr = document.createElement("tr");
+      const numTd = document.createElement("td");
+      numTd.className = "sc-row-num-col";
+      numTd.textContent = String(offset + rIdx + 1);
+      tr.append(numTd);
+
+      previewData.headers.forEach((_, cIdx) => {
+        const colIndex = cIdx + 1;
+        const td = document.createElement("td");
+        if (selectedColumnIndex === colIndex) td.classList.add("is-selected-col");
+        const val = Array.isArray(row) ? row[cIdx] : null;
+        td.textContent = val === null || val === undefined ? "" : String(val);
+        tr.append(td);
+      });
+      return tr;
+    });
+    tbody.replaceChildren(...bodyRows);
+  }
+
   window.FileFlowSpreadsheetComponents = {
     formatFileSize,
-    renderMetadata
+    renderMetadata,
+    renderPreviewTable
   };
 })();

@@ -31,9 +31,26 @@
   const catTabs = Array.from(document.querySelectorAll(".sc-cat-tab"));
   const configPlaceholder = document.getElementById("sc-config-placeholder");
 
+  const previewSearch = document.getElementById("sc-preview-search");
+  const previewLimitNote = document.getElementById("sc-preview-limit-note");
+  const previewLoading = document.getElementById("sc-preview-loading");
+  const previewEmpty = document.getElementById("sc-preview-empty");
+  const tableScroll = document.getElementById("sc-table-scroll");
+  const previewThead = document.getElementById("sc-preview-thead");
+  const previewTbody = document.getElementById("sc-preview-tbody");
+  const paginationEl = document.getElementById("sc-pagination");
+  const pageInfoEl = document.getElementById("sc-page-info");
+  const prevPageBtn = document.getElementById("sc-prev-page");
+  const nextPageBtn = document.getElementById("sc-next-page");
+
+  const PREVIEW_PAGE_SIZE = 100;
   let currentFile = null;
   let currentFileId = null;
   let currentMetadata = null;
+  let currentPreview = null;
+  let previewOffset = 0;
+  let selectedColumnIndex = null;
+  let previewSearchTimer = 0;
   let activeUploadController = null;
   let activeCategory = "mathematical";
 
@@ -70,10 +87,64 @@
 
   function syncWorkspaceState() {
     const hasFile = Boolean(currentFile);
+    const hasWorkbook = Boolean(currentFileId && currentMetadata);
     fileActions.hidden = !hasFile;
     clearWorkspaceBtn.disabled = !hasFile && !currentMetadata;
     metaEmpty.hidden = Boolean(currentMetadata);
+    previewSearch.disabled = !hasWorkbook;
     components.renderMetadata(metaGrid, headersWrap, worksheetSelect, currentMetadata);
+    syncPreviewUI();
+  }
+
+  function syncPreviewUI() {
+    if (!currentPreview || !Array.isArray(currentPreview.rows)) {
+      tableScroll.hidden = true;
+      paginationEl.hidden = true;
+      previewLimitNote.hidden = true;
+      previewEmpty.hidden = !previewLoading.hidden;
+      return;
+    }
+
+    previewEmpty.hidden = true;
+    tableScroll.hidden = false;
+    components.renderPreviewTable(previewThead, previewTbody, currentPreview, selectedColumnIndex);
+
+    const total = currentPreview.totalRows || currentPreview.rows.length;
+    const start = currentPreview.rows.length ? (currentPreview.offset || 0) + 1 : 0;
+    const end = (currentPreview.offset || 0) + currentPreview.rows.length;
+    pageInfoEl.textContent = `Rows ${start}–${end} of ${total}`;
+    paginationEl.hidden = false;
+    prevPageBtn.disabled = (currentPreview.offset || 0) <= 0;
+    nextPageBtn.disabled = end >= total;
+
+    if (total > PREVIEW_PAGE_SIZE) {
+      previewLimitNote.hidden = false;
+      previewLimitNote.textContent = `Preview limited to ${PREVIEW_PAGE_SIZE} rows per page (${total.toLocaleString()} total rows in worksheet).`;
+    } else {
+      previewLimitNote.hidden = true;
+    }
+  }
+
+  async function loadPreview() {
+    if (!currentFileId) return;
+    previewEmpty.hidden = true;
+    tableScroll.hidden = true;
+    previewLoading.hidden = false;
+    try {
+      const data = await api.fetchPreview(currentFileId, {
+        worksheet: worksheetSelect.value || undefined,
+        offset: previewOffset,
+        limit: PREVIEW_PAGE_SIZE,
+        search: previewSearch.value.trim()
+      });
+      currentPreview = data;
+    } catch (err) {
+      currentPreview = null;
+      previewEmpty.textContent = err.message || "Unable to load spreadsheet preview.";
+    } finally {
+      previewLoading.hidden = true;
+      syncPreviewUI();
+    }
   }
 
   async function checkBackendStatus() {
@@ -138,9 +209,12 @@
       setProgress(100, "Fetching workbook metadata…");
       const metadata = await api.fetchMetadata(currentFileId, activeUploadController.signal);
       currentMetadata = metadata;
+      previewOffset = 0;
+      selectedColumnIndex = null;
       hideProgress();
       setStatusBanner(`Loaded "${file.name}" from backend.`, "success");
       syncWorkspaceState();
+      await loadPreview();
     } catch (err) {
       hideProgress();
       if (err && err.code === "ABORTED") {
@@ -162,6 +236,11 @@
     currentFile = null;
     currentFileId = null;
     currentMetadata = null;
+    currentPreview = null;
+    previewOffset = 0;
+    selectedColumnIndex = null;
+    previewSearch.value = "";
+    previewEmpty.textContent = "No spreadsheet rows loaded yet. Upload a workbook to preview actual rows from the backend.";
     fileInput.value = "";
     hideProgress();
     setStatusBanner("");
@@ -205,6 +284,50 @@
   dropzone.addEventListener("drop", (event) => {
     const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
     if (file) handleFileSelection(file);
+  });
+
+  function selectPreviewColumn(colIndex) {
+    selectedColumnIndex = selectedColumnIndex === colIndex ? null : colIndex;
+    syncPreviewUI();
+  }
+
+  previewThead.addEventListener("click", (event) => {
+    const th = event.target.closest("th[data-col-index]");
+    if (!th) return;
+    selectPreviewColumn(Number(th.dataset.colIndex));
+  });
+
+  previewThead.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      const th = event.target.closest("th[data-col-index]");
+      if (!th) return;
+      event.preventDefault();
+      selectPreviewColumn(Number(th.dataset.colIndex));
+    }
+  });
+
+  worksheetSelect.addEventListener("change", () => {
+    previewOffset = 0;
+    selectedColumnIndex = null;
+    loadPreview();
+  });
+
+  previewSearch.addEventListener("input", () => {
+    window.clearTimeout(previewSearchTimer);
+    previewSearchTimer = window.setTimeout(() => {
+      previewOffset = 0;
+      loadPreview();
+    }, 250);
+  });
+
+  prevPageBtn.addEventListener("click", () => {
+    previewOffset = Math.max(0, previewOffset - PREVIEW_PAGE_SIZE);
+    loadPreview();
+  });
+
+  nextPageBtn.addEventListener("click", () => {
+    previewOffset += PREVIEW_PAGE_SIZE;
+    loadPreview();
   });
 
   clearWorkspaceBtn.addEventListener("click", () => clearDialog.showModal());
