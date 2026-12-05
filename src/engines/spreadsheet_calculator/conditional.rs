@@ -246,6 +246,22 @@ fn resolve_condition(
     }
 }
 
+pub(super) fn condition_mask(
+    table: &Table,
+    first_data_row: usize,
+    expression: &ConditionExpr,
+    has_headers: bool,
+) -> Result<Vec<bool>, AppError> {
+    if first_data_row > table.rows.len() {
+        return Err(invalid_condition("worksheet", "invalid data row offset"));
+    }
+    let resolved = resolve_condition(expression, table, has_headers)?;
+    Ok(table.rows[first_data_row..]
+        .iter()
+        .map(|row| matches_condition(row, &resolved))
+        .collect())
+}
+
 fn matches_condition(row: &[CellValue], expression: &ResolvedCondition) -> bool {
     match expression {
         ResolvedCondition::Predicate {

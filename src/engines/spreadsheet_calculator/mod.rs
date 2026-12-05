@@ -1,5 +1,6 @@
 mod categorical;
 mod conditional;
+mod formula;
 mod mathematical;
 mod reader;
 mod statistical;
@@ -11,6 +12,7 @@ pub use categorical::{
 pub use conditional::{
     ComparisonOperator, ConditionExpr, ConditionValue, ConditionalMetric, LogicalOperator,
 };
+pub use formula::{FormulaCall, FormulaExpr, FormulaResult, FormulaValue};
 pub use mathematical::{
     AggregateMetric, AggregateResult, InvalidValuePolicy, MissingValuePolicy, NumericPolicy,
     PairwiseMetric, RankOrder,
@@ -101,6 +103,9 @@ pub enum CalculationOperation {
         left: ColumnSelector,
         right: ColumnSelector,
     },
+    Formula {
+        expression: FormulaExpr,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,6 +117,7 @@ pub enum CalculationValues {
     Encodings(Vec<Option<usize>>),
     Statistics(StatisticsSummary),
     Correlation(CorrelationResult),
+    Formula(FormulaResult),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -460,6 +466,24 @@ fn calculate_validated_file(
                 result.paired_count,
                 CalculationValues::Correlation(result),
             )
+        }
+        CalculationOperation::Formula { expression } => {
+            let result = formula::evaluate_formula(
+                expression,
+                table,
+                first_data_row,
+                config.has_headers,
+                config.numeric_policy,
+            )?;
+            let processed = match &result {
+                FormulaResult::Scalar(FormulaValue::Empty) => 0,
+                FormulaResult::Scalar(_) => 1,
+                FormulaResult::Rows(values) => values
+                    .iter()
+                    .filter(|value| !matches!(value, FormulaValue::Empty))
+                    .count(),
+            };
+            ("formula", processed, CalculationValues::Formula(result))
         }
     };
 
