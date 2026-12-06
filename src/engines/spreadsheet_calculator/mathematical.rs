@@ -4,9 +4,8 @@ use crate::{
             foundation::{
                 audit_headers, CalculationOperation, CalculationResult, CalculationWarning,
                 CellNumericPolicy, ColumnInfo, ColumnReference, FoundationError, NumericColumn,
-                OperationContext,
-                OperationOutcome, PrecisionPolicy, ResultCell, ResultPayload, ScalarResult,
-                TransformedTableResult, WarningCode, WorksheetReference,
+                OperationContext, OperationOutcome, PrecisionPolicy, ResultCell, ResultPayload,
+                ScalarResult, TransformedTableResult, WarningCode, WorksheetReference,
             },
             reader::SpreadsheetInput,
         },
@@ -37,6 +36,7 @@ pub enum InvalidValuePolicy {
 pub struct NumericPolicy {
     pub missing: MissingValuePolicy,
     pub invalid: InvalidValuePolicy,
+    pub division_by_zero: DivisionByZeroPolicy,
 }
 
 impl Default for NumericPolicy {
@@ -44,6 +44,7 @@ impl Default for NumericPolicy {
         Self {
             missing: MissingValuePolicy::Skip,
             invalid: InvalidValuePolicy::Error,
+            division_by_zero: DivisionByZeroPolicy::Error,
         }
     }
 }
@@ -164,19 +165,13 @@ pub fn pairwise(
                 PairwiseMetric::Multiplication => left * right,
                 PairwiseMetric::Division => {
                     if right == 0.0 {
-                        return Err(calculation_error(
-                            "columns",
-                            &format!("division by zero at data row {row}"),
-                        ));
+                        return zero_denominator("division by zero", row, policy);
                     }
                     left / right
                 }
                 PairwiseMetric::Percentage => {
                     if right == 0.0 {
-                        return Err(calculation_error(
-                            "columns",
-                            &format!("percentage denominator is zero at data row {row}"),
-                        ));
+                        return zero_denominator("percentage denominator is zero", row, policy);
                     }
                     (left / right) * 100.0
                 }
@@ -261,6 +256,12 @@ pub fn weighted_average(
         let weight = numeric_value(weight, row, policy)?;
         match (value, weight) {
             (Some(value), Some(weight)) => {
+                if weight < 0.0 {
+                    return Err(calculation_error(
+                        "weights",
+                        &format!("negative weight at data row {row}"),
+                    ));
+                }
                 weighted_sum = finite_or_error(weighted_sum + value * weight)?;
                 weight_sum = finite_or_error(weight_sum + weight)?;
                 processed_values += 1;
@@ -347,6 +348,20 @@ pub(super) fn variance(values: &[f64], sample: bool) -> Option<f64> {
     Some(sum_squared_deviation.max(0.0) / divisor)
 }
 
+fn zero_denominator(
+    detail: &str,
+    row: usize,
+    policy: NumericPolicy,
+) -> Result<Option<f64>, AppError> {
+    match policy.division_by_zero {
+        DivisionByZeroPolicy::Error => Err(calculation_error(
+            "columns",
+            &format!("{detail} at data row {row}"),
+        )),
+        DivisionByZeroPolicy::Warn => Ok(None),
+    }
+}
+
 fn finite_or_error(value: f64) -> Result<f64, AppError> {
     if value.is_finite() {
         Ok(value)
@@ -369,7 +384,8 @@ fn calculation_error(parameter: &str, detail: &str) -> AppError {
 mod tests {
     use super::{
         aggregate, pairwise, rank, running_total, weighted_average, AggregateMetric,
-        InvalidValuePolicy, MissingValuePolicy, NumericPolicy, PairwiseMetric, RankOrder,
+        DivisionByZeroPolicy, InvalidValuePolicy, MissingValuePolicy, NumericPolicy,
+        PairwiseMetric, RankOrder,
     };
     use crate::{engines::tabular::CellValue, error::AppError};
 
@@ -388,6 +404,7 @@ mod tests {
         NumericPolicy {
             missing: MissingValuePolicy::Skip,
             invalid: InvalidValuePolicy::Error,
+            division_by_zero: DivisionByZeroPolicy::Error,
         }
     }
 
@@ -526,6 +543,24 @@ mod tests {
     }
 
     #[test]
+    fn warns_and_skips_division_by_zero_when_configured() {
+        let warn = NumericPolicy {
+            division_by_zero: DivisionByZeroPolicy::Warn,
+            ..policy()
+        };
+        assert_eq!(
+            pairwise(
+                &refs(&cells(&["5", "4"])),
+                &refs(&cells(&["0", "2"])),
+                PairwiseMetric::Division,
+                warn,
+            )
+            .unwrap(),
+            vec![None, Some(2.0)]
+        );
+    }
+
+    #[test]
     fn skips_missing_values_in_running_totals() {
         assert_eq!(
             running_total(&refs(&cells(&["2", "", "-1", "3"])), policy()).unwrap(),
@@ -568,6 +603,7 @@ mod tests {
         let strict_missing = NumericPolicy {
             missing: MissingValuePolicy::Error,
             invalid: InvalidValuePolicy::Error,
+            division_by_zero: DivisionByZeroPolicy::Error,
         };
         assert!(aggregate(
             &refs(&cells(&["1", ""])),
@@ -580,6 +616,7 @@ mod tests {
         let skip_invalid = NumericPolicy {
             missing: MissingValuePolicy::Skip,
             invalid: InvalidValuePolicy::Skip,
+            division_by_zero: DivisionByZeroPolicy::Error,
         };
         assert_eq!(
             aggregate(
@@ -814,10 +851,12 @@ fn aggregate_values(
     let value = match operation {
         MathematicalOperation::Count => (column.values.len() - column.missing_count) as f64,
         MathematicalOperation::CountEmpty => column.missing_count as f64,
-        MathematicalOperation::CountNumeric => (column.values.len()
-            - column.missing_count
-            - column.invalid_count
-            - column.non_finite_count) as f64,
+        MathematicalOperation::CountNumeric => {
+            (column.values.len()
+                - column.missing_count
+                - column.invalid_count
+                - column.non_finite_count) as f64
+        }
         MathematicalOperation::Sum => {
             let mut total = 0.0;
             for value in column.values.iter().flatten() {
@@ -1008,7 +1047,10 @@ fn weighted_aggregate(
     })
 }
 
-fn add_outcome_warnings(mut outcome: OperationOutcome, warnings: Vec<CalculationWarning>) -> OperationOutcome {
+fn add_outcome_warnings(
+    mut outcome: OperationOutcome,
+    warnings: Vec<CalculationWarning>,
+) -> OperationOutcome {
     for warning in warnings {
         outcome = outcome.with_warning(warning);
     }
@@ -1030,10 +1072,7 @@ impl CalculationOperation for AggregateOperation {
         vec![self.column.clone()]
     }
 
-    fn execute(
-        &self,
-        context: &OperationContext<'_>,
-    ) -> Result<OperationOutcome, FoundationError> {
+    fn execute(&self, context: &OperationContext<'_>) -> Result<OperationOutcome, FoundationError> {
         let (info, column) = column_context(context, &self.column)?;
         let value = aggregate_values(&column, self.operation, self.precision)?;
         let outcome = OperationOutcome::new(
@@ -1067,10 +1106,7 @@ impl CalculationOperation for PairwiseOperation {
         vec![self.left.clone(), self.right.clone()]
     }
 
-    fn execute(
-        &self,
-        context: &OperationContext<'_>,
-    ) -> Result<OperationOutcome, FoundationError> {
+    fn execute(&self, context: &OperationContext<'_>) -> Result<OperationOutcome, FoundationError> {
         let (left_info, left_column) = column_context(context, &self.left)?;
         let (right_info, right_column) = column_context(context, &self.right)?;
         let mut warnings = column_warnings(&left_column);
@@ -1147,10 +1183,7 @@ impl CalculationOperation for RunningOperation {
         vec![self.column.clone()]
     }
 
-    fn execute(
-        &self,
-        context: &OperationContext<'_>,
-    ) -> Result<OperationOutcome, FoundationError> {
+    fn execute(&self, context: &OperationContext<'_>) -> Result<OperationOutcome, FoundationError> {
         let (info, column) = column_context(context, &self.column)?;
         let computed = running_values(&column.values, self.operation, self.precision)?;
         let rows = computed
@@ -1195,10 +1228,7 @@ impl CalculationOperation for RankOperation {
         vec![self.column.clone()]
     }
 
-    fn execute(
-        &self,
-        context: &OperationContext<'_>,
-    ) -> Result<OperationOutcome, FoundationError> {
+    fn execute(&self, context: &OperationContext<'_>) -> Result<OperationOutcome, FoundationError> {
         let (info, column) = column_context(context, &self.column)?;
         let ranks = competition_ranks(&column.values, self.descending);
         let rows = ranks
@@ -1240,10 +1270,7 @@ impl CalculationOperation for WeightedAverageOperation {
         vec![self.value_column.clone(), self.weight_column.clone()]
     }
 
-    fn execute(
-        &self,
-        context: &OperationContext<'_>,
-    ) -> Result<OperationOutcome, FoundationError> {
+    fn execute(&self, context: &OperationContext<'_>) -> Result<OperationOutcome, FoundationError> {
         let (value_info, values) = column_context(context, &self.value_column)?;
         let (weight_info, weights) = column_context(context, &self.weight_column)?;
         let outcome = weighted_aggregate(&values, &weights, self.precision)?;
@@ -1306,12 +1333,11 @@ fn dispatch(
             column: request.columns[0].clone(),
             precision: request.precision,
         }),
-        MathematicalOperation::AscendingRank | MathematicalOperation::DescendingRank => {
-            context.run(&RankOperation {
+        MathematicalOperation::AscendingRank | MathematicalOperation::DescendingRank => context
+            .run(&RankOperation {
                 descending: operation == MathematicalOperation::DescendingRank,
                 column: request.columns[0].clone(),
-            })
-        }
+            }),
         MathematicalOperation::WeightedAverage => context.run(&WeightedAverageOperation {
             value_column: request.columns[0].clone(),
             weight_column: request.columns[1].clone(),
@@ -1392,19 +1418,17 @@ mod math_tests {
             .map(|row| {
                 columns
                     .iter()
-                    .map(|column| {
-                        column
-                            .get(row)
-                            .cloned()
-                            .unwrap_or(CellValue::Empty)
-                    })
+                    .map(|column| column.get(row).cloned().unwrap_or(CellValue::Empty))
                     .collect()
             })
             .collect();
         Table::new("mathematical-test", rows).expect("fixture table should be valid")
     }
 
-    fn request(operation: MathematicalOperation, columns: &[ColumnReference]) -> MathematicalRequest {
+    fn request(
+        operation: MathematicalOperation,
+        columns: &[ColumnReference],
+    ) -> MathematicalRequest {
         MathematicalRequest {
             worksheet: WorksheetReference::First,
             has_headers: true,
@@ -1430,7 +1454,7 @@ mod math_tests {
 
     fn rows(result: &CalculationResult) -> Vec<Vec<ResultCell>> {
         match &result.result {
-            ResultPayload::Table(table) => table.rows.clone(),
+            ResultPayload::TransformedTable(table) => table.rows.clone(),
             other => panic!("expected a table result, got {other:?}"),
         }
     }
@@ -1471,9 +1495,10 @@ mod math_tests {
                 CellValue::from_text("4"),
             ],
         ]);
-        let request = request(MathematicalOperation::Sum, &[ColumnReference::index(2)]);
+        let mut req = request(MathematicalOperation::Sum, &[ColumnReference::index(1)]);
+        req.has_headers = false;
 
-        let result = execute_mathematical("Sheet1", &source, &request)
+        let result = execute_mathematical("Sheet1", &source, &req)
             .expect("sum of typed and string numeric cells should succeed");
 
         assert_eq!(scalar(&result), 13.5);
@@ -1509,8 +1534,8 @@ mod math_tests {
             (MathematicalOperation::CountEmpty, 2.0),
         ] {
             let request = skip_invalid(request(operation, &[ColumnReference::index(1)]));
-            let result = execute_mathematical("Sheet1", &source, &request)
-                .expect("count should succeed");
+            let result =
+                execute_mathematical("Sheet1", &source, &request).expect("count should succeed");
             assert_eq!(scalar(&result), expected, "operation {operation:?}");
         }
     }
@@ -1519,7 +1544,10 @@ mod math_tests {
     fn handles_all_empty_and_single_row_datasets() {
         let empty = table(&["Value"], &[&[""], &["   "]]);
         let sum = request(MathematicalOperation::Sum, &[ColumnReference::index(1)]);
-        assert_eq!(scalar(&execute_mathematical("Sheet1", &empty, &sum).unwrap()), 0.0);
+        assert_eq!(
+            scalar(&execute_mathematical("Sheet1", &empty, &sum).unwrap()),
+            0.0
+        );
         let average = request(MathematicalOperation::Average, &[ColumnReference::index(1)]);
         assert!(matches!(
             execute_mathematical("Sheet1", &empty, &average),
@@ -1562,15 +1590,16 @@ mod math_tests {
 
     #[test]
     fn rejects_nan_infinity_invalid_strings_and_overflow() {
-        let non_finite = cells(vec![
-            vec![
-                CellValue::Number(f64::NAN),
-                CellValue::Number(f64::INFINITY),
-            ],
-            vec![CellValue::from_text("NaN"), CellValue::from_text("inf")],
-            vec![CellValue::from_text("abc"), CellValue::from_text("1")],
-            vec![CellValue::Boolean(true), CellValue::Integer(2)],
-        ]);
+        let non_finite = cells(vec![vec![
+            CellValue::from_text("Value"),
+            CellValue::Number(f64::NAN),
+            CellValue::Number(f64::INFINITY),
+            CellValue::from_text("NaN"),
+            CellValue::from_text("inf"),
+            CellValue::from_text("abc"),
+            CellValue::Boolean(true),
+            CellValue::Integer(3),
+        ]]);
         let mut strict = request(MathematicalOperation::Sum, &[ColumnReference::index(1)]);
         assert!(execute_mathematical("Sheet1", &non_finite, &strict).is_err());
 
@@ -1585,6 +1614,7 @@ mod math_tests {
             .any(|warning| warning.code == WarningCode::NonFiniteValueSkipped));
 
         let overflow = cells(vec![vec![
+            CellValue::from_text("Value"),
             CellValue::Number(f64::MAX),
             CellValue::Number(f64::MAX),
         ]]);
@@ -1597,7 +1627,10 @@ mod math_tests {
 
     #[test]
     fn calculates_pairwise_add_subtract_and_multiply() {
-        let source = table(&["Left", "Right"], &[&["10", "2"], &["-6", "3"], &["5", "4"]]);
+        let source = table(
+            &["Left", "Right"],
+            &[&["10", "2"], &["-6", "3"], &["5", "4"]],
+        );
         for (operation, expected) in [
             (MathematicalOperation::Add, vec![12.0, -3.0, 9.0]),
             (MathematicalOperation::Subtract, vec![8.0, -9.0, 1.0]),
@@ -1605,7 +1638,10 @@ mod math_tests {
         ] {
             let request = request(
                 operation,
-                &[ColumnReference::name("Left"), ColumnReference::name("Right")],
+                &[
+                    ColumnReference::name("Left"),
+                    ColumnReference::name("Right"),
+                ],
             );
             let result = execute_mathematical("Sheet1", &source, &request)
                 .expect("pairwise operation should succeed");
@@ -1710,12 +1746,12 @@ mod math_tests {
 
     #[test]
     fn ranks_ties_with_competition_ranking_and_preserves_order() {
-        let source = table(
-            &["Score"],
-            &[&["10"], &["8"], &["8"], &["5"], &[""]],
-        );
+        let source = table(&["Score"], &[&["10"], &["8"], &["8"], &["5"], &[""]]);
         let original = source.clone();
-        let ascending = request(MathematicalOperation::AscendingRank, &[ColumnReference::index(1)]);
+        let ascending = request(
+            MathematicalOperation::AscendingRank,
+            &[ColumnReference::index(1)],
+        );
         let result = execute_mathematical("Sheet1", &source, &ascending).unwrap();
         let ranks = rows(&result)
             .iter()
@@ -1779,14 +1815,23 @@ mod math_tests {
         let source = table(&["Value"], &[&["1.2345"], &["-2.5"]]);
         let mut request = request(MathematicalOperation::Max, &[ColumnReference::index(1)]);
         request.precision = PrecisionPolicy { decimal_places: 2 };
-        assert_eq!(scalar(&execute_mathematical("Sheet1", &source, &request).unwrap()), 1.23);
+        assert_eq!(
+            scalar(&execute_mathematical("Sheet1", &source, &request).unwrap()),
+            1.23
+        );
 
         request.precision = PrecisionPolicy { decimal_places: 15 };
-        assert_eq!(scalar(&execute_mathematical("Sheet1", &source, &request).unwrap()), 1.2345);
+        assert_eq!(
+            scalar(&execute_mathematical("Sheet1", &source, &request).unwrap()),
+            1.2345
+        );
 
         request.operation = MathematicalOperation::Min;
         request.precision = PrecisionPolicy { decimal_places: 0 };
-        assert_eq!(scalar(&execute_mathematical("Sheet1", &source, &request).unwrap()), -3.0);
+        assert_eq!(
+            scalar(&execute_mathematical("Sheet1", &source, &request).unwrap()),
+            -3.0
+        );
 
         request.precision = PrecisionPolicy { decimal_places: 16 };
         assert!(matches!(
@@ -1841,7 +1886,10 @@ mod math_tests {
             Err(FoundationError::UnsupportedOperation { .. })
         ));
 
-        let missing = request(MathematicalOperation::Sum, &[ColumnReference::name("Absent")]);
+        let missing = request(
+            MathematicalOperation::Sum,
+            &[ColumnReference::name("Absent")],
+        );
         assert!(matches!(
             execute_mathematical("Sheet1", &source, &missing),
             Err(FoundationError::MissingColumn { .. })
@@ -1864,9 +1912,9 @@ mod math_tests {
                 },
             ],
         };
-        let mut request = request(MathematicalOperation::Sum, &[ColumnReference::index(1)]);
-        request.worksheet = WorksheetReference::Name("Second".to_owned());
-        let result = execute_mathematical_on_input(&input, &request).unwrap();
+        let mut req = request(MathematicalOperation::Sum, &[ColumnReference::index(1)]);
+        req.worksheet = WorksheetReference::Name("Second".to_owned());
+        let result = execute_mathematical_on_input(&input, &req).unwrap();
         assert_eq!(result.worksheet, "Second");
         assert_eq!(scalar(&result), 10.0);
 
@@ -1886,7 +1934,9 @@ mod math_tests {
         worksheet
             .write_number(1, 0, 6.0)
             .expect("numeric cell should be written");
-        workbook.save(&xlsx.0).expect("workbook fixture should save");
+        workbook
+            .save(&xlsx.0)
+            .expect("workbook fixture should save");
         let xlsx_input = read_input(&xlsx.0, InputFormat::Xlsx).expect("XLSX reader should work");
         let xlsx_request = request(MathematicalOperation::Sum, &[ColumnReference::index(1)]);
         let result = execute_mathematical_on_input(&xlsx_input, &xlsx_request).unwrap();

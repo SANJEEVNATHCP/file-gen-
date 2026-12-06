@@ -6,9 +6,14 @@ mod middleware;
 mod spreadsheet;
 mod state;
 
+use std::path::{Component, Path, PathBuf};
+
 use axum::{
+    body::Body,
     extract::DefaultBodyLimit,
+    http::{header, HeaderValue, StatusCode, Uri},
     middleware::from_fn_with_state,
+    response::{IntoResponse, Response},
     routing::{get, post},
     Router,
 };
@@ -55,9 +60,67 @@ pub fn router(state: AppState) -> Router {
             get(handlers::results::download),
         )
         .merge(legacy)
+        .fallback(serve_frontend)
         .layer(DefaultBodyLimit::max(body_limit))
         .layer(from_fn_with_state(state.clone(), middleware::cors))
         .with_state(state)
+}
+
+async fn serve_frontend(uri: Uri) -> Response {
+    let raw_path = uri.path().trim_start_matches('/');
+    if raw_path.starts_with("api/") || raw_path == "api" {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let rel = if raw_path.is_empty() {
+        "index.html"
+    } else {
+        raw_path
+    };
+    let rel_path = Path::new(rel);
+    if rel_path.components().any(|c| {
+        matches!(
+            c,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let root = PathBuf::from("design");
+    let target = root.join(rel_path);
+    let Ok(canonical_root) = root.canonicalize() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(canonical_target) = target.canonicalize() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !canonical_target.starts_with(&canonical_root) || !canonical_target.is_file() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Ok(bytes) = tokio::fs::read(&canonical_target).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let content_type = match canonical_target
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("html") => "text/html; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("js") => "application/javascript; charset=utf-8",
+        Some("json") => "application/json; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        _ => "application/octet-stream",
+    };
+    let mut response = Response::new(Body::from(bytes));
+    *response.status_mut() = StatusCode::OK;
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    response
 }
 
 pub fn router_with_spreadsheet(state: AppState) -> Router {

@@ -13,13 +13,13 @@ use ::image::{
     },
     ExtendedColorType, ImageEncoder, ImageFormat, ImageReader, Limits,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 
 use crate::{
     error::AppError,
     processing::{FileMetadata, ProcessInput, ProcessOutput, ProcessingContext, ProcessingFile},
-    processor::{Processor, ProcessorFuture},
+    processor::{param, InputFileSpec, Processor, ProcessorFuture, ProcessorMetadata},
     registry::TaskRegistry,
 };
 
@@ -106,6 +106,238 @@ struct ImageProcessor {
 impl Processor for ImageProcessor {
     fn task_type(&self) -> &'static str {
         self.task.id()
+    }
+
+    fn supported_input_formats(&self) -> &'static [&'static str] {
+        &["png", "jpg", "jpeg", "webp"]
+    }
+
+    fn supported_output_formats(&self) -> &'static [&'static str] {
+        match self.task {
+            ImageTask::ConvertFormat => &["png", "jpg", "webp"],
+            _ => &["png", "jpg", "webp"],
+        }
+    }
+
+    fn metadata(&self) -> ProcessorMetadata {
+        let (
+            display_name,
+            description,
+            max_files,
+            parameters,
+            default_configuration,
+            output_description,
+        ) = match self.task {
+            ImageTask::Compress => (
+                "Compress Image",
+                "Re-encode an image to reduce file size while preserving dimensions.",
+                1,
+                vec![param(
+                    "quality",
+                    "integer",
+                    false,
+                    "JPEG quality (1-100, JPEG inputs only)",
+                    Some(json!(75)),
+                    &[],
+                )],
+                json!({ "quality": 75 }),
+                "Compressed image in the original format.",
+            ),
+            ImageTask::Resize => (
+                "Resize Image",
+                "Resize an image to target dimensions with contain, cover, or stretch fit.",
+                1,
+                vec![
+                    param(
+                        "width",
+                        "integer",
+                        true,
+                        "Target width in pixels",
+                        None,
+                        &[],
+                    ),
+                    param(
+                        "height",
+                        "integer",
+                        true,
+                        "Target height in pixels",
+                        None,
+                        &[],
+                    ),
+                    param(
+                        "fit",
+                        "string",
+                        false,
+                        "Resize fit mode",
+                        Some(json!("contain")),
+                        &["contain", "cover", "stretch"],
+                    ),
+                ],
+                json!({ "fit": "contain" }),
+                "Resized image in the original format.",
+            ),
+            ImageTask::ConvertFormat => (
+                "Convert Image Format",
+                "Convert an image between PNG, JPEG, and WebP formats.",
+                1,
+                vec![
+                    param(
+                        "format",
+                        "string",
+                        true,
+                        "Target image format",
+                        Some(json!("webp")),
+                        &["png", "jpg", "jpeg", "webp"],
+                    ),
+                    param(
+                        "quality",
+                        "integer",
+                        false,
+                        "JPEG quality (1-100, JPEG target only)",
+                        Some(json!(90)),
+                        &[],
+                    ),
+                    param(
+                        "background",
+                        "string",
+                        false,
+                        "Hex background color when flattening alpha for JPEG",
+                        Some(json!("#FFFFFF")),
+                        &[],
+                    ),
+                ],
+                json!({ "format": "webp" }),
+                "Converted image in the requested format.",
+            ),
+            ImageTask::Crop => (
+                "Crop Image",
+                "Crop an image to a rectangular region.",
+                1,
+                vec![
+                    param(
+                        "x",
+                        "integer",
+                        true,
+                        "Left X coordinate in pixels",
+                        None,
+                        &[],
+                    ),
+                    param(
+                        "y",
+                        "integer",
+                        true,
+                        "Top Y coordinate in pixels",
+                        None,
+                        &[],
+                    ),
+                    param("width", "integer", true, "Crop width in pixels", None, &[]),
+                    param(
+                        "height",
+                        "integer",
+                        true,
+                        "Crop height in pixels",
+                        None,
+                        &[],
+                    ),
+                ],
+                json!({}),
+                "Cropped image in the original format.",
+            ),
+            ImageTask::Rotate => (
+                "Rotate Image",
+                "Rotate an image clockwise by 90, 180, or 270 degrees.",
+                1,
+                vec![param(
+                    "degrees",
+                    "integer",
+                    true,
+                    "Clockwise rotation angle",
+                    Some(json!(90)),
+                    &["90", "180", "270"],
+                )],
+                json!({ "degrees": 90 }),
+                "Rotated image in the original format.",
+            ),
+            ImageTask::Flip => (
+                "Flip Image",
+                "Flip an image horizontally or vertically.",
+                1,
+                vec![param(
+                    "direction",
+                    "string",
+                    true,
+                    "Flip axis",
+                    Some(json!("horizontal")),
+                    &["horizontal", "vertical"],
+                )],
+                json!({ "direction": "horizontal" }),
+                "Flipped image in the original format.",
+            ),
+            ImageTask::BackgroundColor => (
+                "Change Background Color",
+                "Composite transparent pixels over a solid hex background color.",
+                1,
+                vec![param(
+                    "color",
+                    "string",
+                    true,
+                    "Hex color (#RRGGBB)",
+                    Some(json!("#FFFFFF")),
+                    &[],
+                )],
+                json!({ "color": "#FFFFFF" }),
+                "Image with solid background color.",
+            ),
+            ImageTask::Grayscale => (
+                "Convert to Grayscale",
+                "Convert an image to grayscale.",
+                1,
+                vec![],
+                json!({}),
+                "Grayscale image in the original format.",
+            ),
+            ImageTask::BulkRename => (
+                "Bulk Rename Images",
+                "Rename 1 to 100 images using a sanitized sequential base name.",
+                MAX_IMAGE_FILES,
+                vec![param(
+                    "base_name",
+                    "string",
+                    false,
+                    "Base filename prefix",
+                    Some(json!("image")),
+                    &[],
+                )],
+                json!({ "base_name": "image" }),
+                "Sequentially renamed image files.",
+            ),
+            ImageTask::RemoveMetadata => (
+                "Remove Image Metadata",
+                "Strip EXIF and embedded metadata by re-encoding the image.",
+                1,
+                vec![],
+                json!({}),
+                "Re-encoded image without metadata.",
+            ),
+        };
+        ProcessorMetadata {
+            task_id: self.task.id(),
+            display_name,
+            category: "image",
+            description,
+            supported_input_formats: self.supported_input_formats(),
+            input_files: InputFileSpec {
+                min_files: 1,
+                max_files,
+                optional_files: 0,
+            },
+            parameters,
+            default_configuration,
+            supported_output_formats: self.supported_output_formats(),
+            output_description,
+            supports_multiple_inputs: max_files > 1,
+            workflow_compatible: true,
+        }
     }
 
     fn process<'a>(

@@ -6,14 +6,14 @@ use std::{
     sync::Arc,
 };
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::{
     error::AppError,
     processing::{ProcessInput, ProcessOutput, ProcessingContext},
-    processor::{Processor, ProcessorFuture},
+    processor::{param, InputFileSpec, Processor, ProcessorFuture, ProcessorMetadata},
     registry::TaskRegistry,
 };
 
@@ -93,6 +93,82 @@ struct ArchiveProcessor {
 impl Processor for ArchiveProcessor {
     fn task_type(&self) -> &'static str {
         self.task.id()
+    }
+
+    fn supported_input_formats(&self) -> &'static [&'static str] {
+        match self.task {
+            ArchiveTask::ZipCreator => &[],
+            ArchiveTask::ZipExtractor | ArchiveTask::ContentListing | ArchiveTask::FileRenamer => {
+                &["zip"]
+            }
+        }
+    }
+
+    fn supported_output_formats(&self) -> &'static [&'static str] {
+        match self.task {
+            ArchiveTask::ZipCreator | ArchiveTask::FileRenamer => &["zip"],
+            ArchiveTask::ZipExtractor => &[],
+            ArchiveTask::ContentListing => &["txt"],
+        }
+    }
+
+    fn metadata(&self) -> ProcessorMetadata {
+        let (display_name, description, max_files, parameters, output_description) = match self.task
+        {
+            ArchiveTask::ZipCreator => (
+                "Create ZIP",
+                "Bundle 1 to 100 files into a compressed ZIP archive.",
+                MAX_ARCHIVE_INPUTS,
+                vec![],
+                "ZIP archive containing all input files.",
+            ),
+            ArchiveTask::ZipExtractor => (
+                "Extract ZIP",
+                "Safely extract files from a ZIP archive with path-traversal and size checks.",
+                1,
+                vec![],
+                "Extracted files from the ZIP archive.",
+            ),
+            ArchiveTask::ContentListing => (
+                "List Archive Contents",
+                "Inspect entries and uncompressed sizes inside a ZIP archive.",
+                1,
+                vec![],
+                "UTF-8 text report listing archive entries and sizes.",
+            ),
+            ArchiveTask::FileRenamer => (
+                "Rename Archive Files",
+                "Rename entries inside a ZIP archive without altering file contents.",
+                1,
+                vec![param(
+                    "renames",
+                    "object<string, string>",
+                    true,
+                    "Map of existing entry path to new entry path",
+                    None,
+                    &[],
+                )],
+                "ZIP archive with renamed entries.",
+            ),
+        };
+        ProcessorMetadata {
+            task_id: self.task.id(),
+            display_name,
+            category: "archive",
+            description,
+            supported_input_formats: self.supported_input_formats(),
+            input_files: InputFileSpec {
+                min_files: 1,
+                max_files,
+                optional_files: 0,
+            },
+            parameters,
+            default_configuration: json!({}),
+            supported_output_formats: self.supported_output_formats(),
+            output_description,
+            supports_multiple_inputs: max_files > 1,
+            workflow_compatible: true,
+        }
     }
 
     fn process<'a>(

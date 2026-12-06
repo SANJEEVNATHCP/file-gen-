@@ -20,17 +20,6 @@ use crate::{
 
 use super::{content_type_for, safe_output_name, stream_field, validate_id, validate_upload_name};
 
-const MULTI_INPUT_TASKS: &[&str] = &[
-    "pdf.merge",
-    "pdf.images_to_pdf",
-    "image.bulk_rename",
-    "spreadsheet.merge_sheets",
-    "word.merger",
-    "powerpoint.merger",
-    "text.merger",
-    "archive.zip_creator",
-];
-
 pub async fn list(State(state): State<AppState>) -> ApiResult<Json<SuccessEnvelope<TaskListData>>> {
     let tasks = state
         .registry
@@ -38,15 +27,7 @@ pub async fn list(State(state): State<AppState>) -> ApiResult<Json<SuccessEnvelo
         .into_iter()
         .map(|task_id| {
             let processor = state.registry.get(task_id).expect("registered processor");
-            let (inputs, outputs) = formats_for(task_id, &processor);
-            TaskDto {
-                task_id: task_id.to_owned(),
-                category: processor.category().to_owned(),
-                display_name: display_name(task_id),
-                supported_input_formats: inputs,
-                supported_output_formats: outputs,
-                supports_multiple_inputs: MULTI_INPUT_TASKS.contains(&task_id),
-            }
+            TaskDto::from(processor.metadata())
         })
         .collect::<Vec<_>>();
     let total = tasks.len();
@@ -101,7 +82,7 @@ pub async fn execute(
         state.files.remove_job_dir(&workspace);
         return Err(ApiError::bad_request("at least one input file is required"));
     }
-    if files.len() > 1 && !MULTI_INPUT_TASKS.contains(&task_id.as_str()) {
+    if files.len() > 1 && !processor.metadata().supports_multiple_inputs {
         state.files.remove_job_dir(&workspace);
         return Err(ApiError::invalid_parameters(
             "this task supports only one input file",
@@ -340,61 +321,4 @@ async fn persist_outputs(
         download_urls,
         expires_at_unix: expires_at_unix(),
     })
-}
-
-fn formats_for(
-    task_id: &str,
-    processor: &Arc<dyn crate::processor::Processor>,
-) -> (Vec<String>, Vec<String>) {
-    let category = task_id
-        .split_once('.')
-        .map_or("general", |(category, _)| category);
-    let inputs: &[&str] = match category {
-        "pdf" => &["pdf"],
-        "image" => &["png", "jpg", "jpeg", "webp"],
-        "spreadsheet" => &["xls", "xlsx"],
-        "csv" => &["csv"],
-        "word" => &["docx"],
-        "powerpoint" => &["pptx"],
-        "archive" => &["zip"],
-        "text" => &["txt"],
-        _ => &[],
-    };
-    let outputs: &[&str] = match category {
-        "pdf" => &["pdf", "png"],
-        "image" => &["png", "jpg", "webp"],
-        "spreadsheet" => &["xlsx", "csv"],
-        "csv" => &["csv", "xlsx"],
-        "word" => &["docx", "pdf", "txt", "html"],
-        "powerpoint" => &["pptx", "pdf", "png"],
-        "archive" => &["zip"],
-        "text" => &["txt", "html", "md"],
-        _ => &[],
-    };
-    let to_strings = |values: &[&str]| values.iter().map(|value| (*value).to_owned()).collect();
-    if processor.supported_input_formats().is_empty() {
-        (to_strings(inputs), to_strings(outputs))
-    } else {
-        (
-            to_strings(processor.supported_input_formats()),
-            to_strings(processor.supported_output_formats()),
-        )
-    }
-}
-
-fn display_name(task_id: &str) -> String {
-    task_id
-        .split('.')
-        .last()
-        .unwrap_or(task_id)
-        .split('_')
-        .map(|word| {
-            let mut chars = word.chars();
-            match chars.next() {
-                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }

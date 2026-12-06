@@ -9,21 +9,22 @@ mod statistical;
 mod validation;
 
 pub use categorical::{
-    CategoryGroup, CategoryMapping, CategoryNormalization, CategoryValue, MissingCategoryPolicy,
+    CategoryGroup, CategoryMapping, CategoryNormalization, CategorySort, CategoryValue,
+    MissingCategoryPolicy,
 };
 pub use conditional::{
     ComparisonOperator, ConditionExpr, ConditionValue, ConditionalMetric, LogicalOperator,
 };
 pub use formula::{FormulaCall, FormulaExpr, FormulaResult, FormulaValue};
+pub(crate) use mathematical::execute_mathematical;
+pub use mathematical::execute_mathematical_on_input;
 pub use mathematical::{
     AggregateMetric, AggregateResult, DivisionByZeroPolicy, InvalidValuePolicy,
     MathematicalOperation, MathematicalRequest, MissingValuePolicy, NumericPolicy, PairwiseMetric,
     RankOrder,
 };
-pub(crate) use mathematical::execute_mathematical;
-pub use mathematical::execute_mathematical_on_input;
 pub(crate) use output::{build_output_table, read_preview, write_output};
-pub use output::{OutputConfig, OutputFormat, OutputMode};
+pub use output::{OutputConfig, OutputFormat, OutputMode, RoundingMode};
 pub use reader::InputFormat;
 pub use statistical::{
     CorrelationResult, Frequency, Outlier, OutlierMethod, Percentile, StatisticsSummary,
@@ -95,6 +96,8 @@ pub enum CalculationOperation {
         normalization: CategoryNormalization,
         mappings: Vec<CategoryMapping>,
         rare_count_below: Option<usize>,
+        #[serde(default)]
+        sort: CategorySort,
     },
     UniqueCategoryCount {
         column: ColumnSelector,
@@ -110,6 +113,8 @@ pub enum CalculationOperation {
         column: ColumnSelector,
         percentiles: Vec<f64>,
         outlier_method: OutlierMethod,
+        #[serde(default)]
+        outlier_threshold: Option<f64>,
     },
     Correlation {
         left: ColumnSelector,
@@ -611,7 +616,7 @@ fn calculate_loaded_input<'a>(
             let processed = values.iter().flatten().count();
             if processed < values.len() {
                 warnings.push(format!(
-                    "{} rows with blank or invalid values were skipped",
+                    "{} rows with blank, invalid, or undefined values were skipped",
                     values.len() - processed
                 ));
             }
@@ -699,6 +704,12 @@ fn calculate_loaded_input<'a>(
                 value_column,
                 config.numeric_policy,
             )?;
+            if result.skipped_values > 0 {
+                warnings.push(format!(
+                    "{} blank or invalid values were skipped",
+                    result.skipped_values
+                ));
+            }
             (
                 match metric {
                     ConditionalMetric::Count => "conditional_count",
@@ -750,6 +761,7 @@ fn calculate_loaded_input<'a>(
             normalization,
             mappings,
             rare_count_below,
+            sort,
         } => {
             let group_by = group_by
                 .iter()
@@ -772,6 +784,7 @@ fn calculate_loaded_input<'a>(
                 normalization,
                 mappings,
                 *rare_count_below,
+                *sort,
             )?;
             let processed = groups.iter().map(|group| group.count).sum();
             (
@@ -808,7 +821,7 @@ fn calculate_loaded_input<'a>(
             let column =
                 resolve_column("spreadsheet.calculator", table, column, config.has_headers)?;
             let values = column_values(table, column, first_data_row);
-            let encoded = categorical::encode_categories(&values, normalization, mappings);
+            let encoded = categorical::encode_categories(&values, normalization, mappings)?;
             let processed = encoded.iter().flatten().count();
             (
                 "category_encoding",
@@ -820,6 +833,7 @@ fn calculate_loaded_input<'a>(
             column,
             percentiles,
             outlier_method,
+            outlier_threshold,
         } => {
             let column =
                 resolve_column("spreadsheet.calculator", table, column, config.has_headers)?;
@@ -829,6 +843,7 @@ fn calculate_loaded_input<'a>(
                 config.numeric_policy,
                 percentiles,
                 *outlier_method,
+                *outlier_threshold,
             )?;
             if summary.missing_count > 0 || summary.invalid_count > 0 {
                 warnings.push(format!(

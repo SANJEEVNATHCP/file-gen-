@@ -6,13 +6,13 @@ use std::{
 };
 
 use rdocx::{Document, HdrFtrType};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 
 use crate::{
     error::AppError,
     processing::{ProcessInput, ProcessOutput, ProcessingContext},
-    processor::{Processor, ProcessorFuture},
+    processor::{param, InputFileSpec, Processor, ProcessorFuture, ProcessorMetadata},
     registry::TaskRegistry,
 };
 
@@ -93,6 +93,142 @@ struct WordProcessor {
 impl Processor for WordProcessor {
     fn task_type(&self) -> &'static str {
         self.task.id()
+    }
+
+    fn supported_input_formats(&self) -> &'static [&'static str] {
+        &["docx"]
+    }
+
+    fn supported_output_formats(&self) -> &'static [&'static str] {
+        match self.task {
+            WordTask::FormatConverter => &["pdf", "txt", "html"],
+            _ => &["docx"],
+        }
+    }
+
+    fn metadata(&self) -> ProcessorMetadata {
+        let (
+            display_name,
+            description,
+            min_files,
+            max_files,
+            parameters,
+            default_configuration,
+            output_description,
+        ) = match self.task {
+            WordTask::Merger => (
+                "Merge Word Documents",
+                "Combine 2 to 20 DOCX documents with page breaks between documents.",
+                2,
+                MAX_WORD_INPUTS,
+                vec![],
+                json!({}),
+                "Single merged DOCX document.",
+            ),
+            WordTask::Splitter => (
+                "Split Word Document",
+                "Split a DOCX document by page ranges or individual pages.",
+                1,
+                1,
+                vec![param(
+                    "page_ranges",
+                    "array<[integer, integer]>",
+                    false,
+                    "1-based [start, end] page ranges (defaults to 1 page per file)",
+                    None,
+                    &[],
+                )],
+                json!({}),
+                "One DOCX file per requested page range.",
+            ),
+            WordTask::FormatConverter => (
+                "Convert Word Document Format",
+                "Convert a DOCX document to PDF, plain text, or HTML.",
+                1,
+                1,
+                vec![param(
+                    "format",
+                    "string",
+                    true,
+                    "Target output format",
+                    Some(json!("pdf")),
+                    &["pdf", "txt", "html"],
+                )],
+                json!({ "format": "pdf" }),
+                "Converted document in PDF, TXT, or HTML format.",
+            ),
+            WordTask::PageNumbering => (
+                "Add Page Numbers",
+                "Insert dynamic PAGE fields into the document footer.",
+                1,
+                1,
+                vec![],
+                json!({}),
+                "DOCX document with footer page numbers.",
+            ),
+            WordTask::HeaderFooterEditor => (
+                "Edit Header and Footer",
+                "Update header or footer text in a DOCX document.",
+                1,
+                1,
+                vec![
+                    param(
+                        "location",
+                        "string",
+                        true,
+                        "Target section (header or footer)",
+                        Some(json!("header")),
+                        &["header", "footer"],
+                    ),
+                    param(
+                        "text",
+                        "string",
+                        true,
+                        "Header or footer text to set",
+                        None,
+                        &[],
+                    ),
+                ],
+                json!({ "location": "header" }),
+                "DOCX document with updated header or footer.",
+            ),
+            WordTask::MetadataRemover => (
+                "Remove Document Metadata",
+                "Clear core properties and document metadata from a DOCX file.",
+                1,
+                1,
+                vec![],
+                json!({}),
+                "DOCX document without metadata.",
+            ),
+            WordTask::Cleaner => (
+                "Clean Word Document",
+                "Trim trailing whitespace and remove empty paragraphs from a DOCX file.",
+                1,
+                1,
+                vec![],
+                json!({}),
+                "Cleaned DOCX document.",
+            ),
+        };
+        ProcessorMetadata {
+            task_id: self.task.id(),
+            display_name,
+            category: "word",
+            description,
+            supported_input_formats: self.supported_input_formats(),
+            input_files: InputFileSpec {
+                min_files,
+                max_files,
+                optional_files: 0,
+            },
+            parameters,
+            default_configuration,
+            supported_output_formats: self.supported_output_formats(),
+            output_description,
+            supports_multiple_inputs: max_files > 1,
+            workflow_compatible: true,
+        }
     }
 
     fn process<'a>(

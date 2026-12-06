@@ -28,6 +28,20 @@ pub enum OutputFormat {
     Csv,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoundingMode {
+    #[serde(alias = "half_up")]
+    HalfAwayFromZero,
+    None,
+}
+
+impl Default for RoundingMode {
+    fn default() -> Self {
+        Self::HalfAwayFromZero
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OutputConfig {
@@ -35,6 +49,7 @@ pub struct OutputConfig {
     pub format: OutputFormat,
     pub preview_limit: usize,
     pub numeric_precision: u8,
+    pub rounding: RoundingMode,
 }
 
 impl Default for OutputConfig {
@@ -44,6 +59,7 @@ impl Default for OutputConfig {
             format: OutputFormat::Xlsx,
             preview_limit: 50,
             numeric_precision: 2,
+            rounding: RoundingMode::HalfAwayFromZero,
         }
     }
 }
@@ -65,8 +81,8 @@ pub fn build_output_table(
     }
 
     match config.mode {
-        OutputMode::Summary => summary_table(result, config.numeric_precision),
-        OutputMode::Grouped => grouped_table(result, config.numeric_precision),
+        OutputMode::Summary => summary_table(result, config.numeric_precision, config.rounding),
+        OutputMode::Grouped => grouped_table(result, config.numeric_precision, config.rounding),
         OutputMode::Transformed => transformed_table(source, has_headers, result, config),
     }
 }
@@ -99,7 +115,11 @@ pub fn read_preview(path: &Path, format: OutputFormat) -> Result<Table, AppError
     }
 }
 
-fn summary_table(result: &CalculationOutput, precision: u8) -> Result<Table, AppError> {
+fn summary_table(
+    result: &CalculationOutput,
+    precision: u8,
+    rounding: RoundingMode,
+) -> Result<Table, AppError> {
     let mut rows = vec![vec![
         CellValue::from_text("metric"),
         CellValue::from_text("value"),
@@ -109,11 +129,13 @@ fn summary_table(result: &CalculationOutput, precision: u8) -> Result<Table, App
     match &result.values {
         CalculationValues::Scalar(value) => rows.push(summary_row(
             CellValue::from_text(result.operation),
-            number_cell(*value, precision),
+            number_cell(*value, precision, rounding),
             CellValue::Empty,
             CellValue::Empty,
         )),
-        CalculationValues::Statistics(summary) => append_statistics(&mut rows, summary, precision),
+        CalculationValues::Statistics(summary) => {
+            append_statistics(&mut rows, summary, precision, rounding)
+        }
         CalculationValues::Correlation(result) => {
             rows.push(summary_row(
                 CellValue::from_text("paired_count"),
@@ -123,14 +145,14 @@ fn summary_table(result: &CalculationOutput, precision: u8) -> Result<Table, App
             ));
             rows.push(summary_row(
                 CellValue::from_text("pearson_correlation"),
-                number_cell(result.coefficient, precision),
+                number_cell(result.coefficient, precision, rounding),
                 CellValue::Empty,
                 CellValue::Empty,
             ));
         }
         CalculationValues::Formula(FormulaResult::Scalar(value)) => rows.push(summary_row(
             CellValue::from_text(result.operation),
-            formula_cell(value, precision),
+            formula_cell(value, precision, rounding),
             CellValue::Empty,
             CellValue::Empty,
         )),
@@ -138,7 +160,7 @@ fn summary_table(result: &CalculationOutput, precision: u8) -> Result<Table, App
             for (index, value) in values.iter().enumerate() {
                 rows.push(summary_row(
                     CellValue::Integer((index + 1) as i64),
-                    number_cell(*value, precision),
+                    number_cell(*value, precision, rounding),
                     CellValue::Empty,
                     CellValue::Empty,
                 ));
@@ -164,7 +186,7 @@ fn summary_table(result: &CalculationOutput, precision: u8) -> Result<Table, App
             for (index, value) in values.iter().enumerate() {
                 rows.push(summary_row(
                     CellValue::Integer((index + 1) as i64),
-                    formula_cell(value, precision),
+                    formula_cell(value, precision, rounding),
                     CellValue::Empty,
                     CellValue::Empty,
                 ));
@@ -174,14 +196,18 @@ fn summary_table(result: &CalculationOutput, precision: u8) -> Result<Table, App
     Table::new(TASK_ID, rows)
 }
 
-fn grouped_table(result: &CalculationOutput, precision: u8) -> Result<Table, AppError> {
+fn grouped_table(
+    result: &CalculationOutput,
+    precision: u8,
+    rounding: RoundingMode,
+) -> Result<Table, AppError> {
     let CalculationValues::Groups(groups) = &result.values else {
         return Err(output_error(
             "mode",
             "grouped output requires a category analysis operation",
         ));
     };
-    let category_count = groups.first().map_or(1, |group| group.category.len());
+    let category_count = groups.first().map_or(0, |group| group.category.len());
     let mut headers = (0..category_count)
         .map(|index| CellValue::Text(format!("Category {}", index + 1)))
         .collect::<Vec<_>>();
@@ -203,11 +229,11 @@ fn grouped_table(result: &CalculationOutput, precision: u8) -> Result<Table, App
         let mut row = group.category.iter().map(category_cell).collect::<Vec<_>>();
         row.extend([
             CellValue::Integer(group.count as i64),
-            number_cell(group.sum, precision),
-            number_cell(group.average, precision),
-            number_cell(group.minimum, precision),
-            number_cell(group.maximum, precision),
-            number_cell(Some(group.frequency_percent), precision),
+            number_cell(group.sum, precision, rounding),
+            number_cell(group.average, precision, rounding),
+            number_cell(group.minimum, precision, rounding),
+            number_cell(group.maximum, precision, rounding),
+            number_cell(Some(group.frequency_percent), precision, rounding),
             CellValue::Boolean(group.is_rare),
         ]);
         rows.push(row);
@@ -224,7 +250,7 @@ fn transformed_table(
     let values = match &result.values {
         CalculationValues::Rows(values) => values
             .iter()
-            .map(|value| number_cell(*value, config.numeric_precision))
+            .map(|value| number_cell(*value, config.numeric_precision, config.rounding))
             .collect::<Vec<_>>(),
         CalculationValues::Ranks(values) => values
             .iter()
@@ -236,7 +262,7 @@ fn transformed_table(
             .collect(),
         CalculationValues::Formula(FormulaResult::Rows(values)) => values
             .iter()
-            .map(|value| formula_cell(value, config.numeric_precision))
+            .map(|value| formula_cell(value, config.numeric_precision, config.rounding))
             .collect(),
         _ => {
             return Err(output_error(
@@ -267,7 +293,12 @@ fn transformed_table(
     Table::new(TASK_ID, rows)
 }
 
-fn append_statistics(rows: &mut Vec<Vec<CellValue>>, summary: &StatisticsSummary, precision: u8) {
+fn append_statistics(
+    rows: &mut Vec<Vec<CellValue>>,
+    summary: &StatisticsSummary,
+    precision: u8,
+    rounding: RoundingMode,
+) {
     let entries = [
         ("count", Some(summary.count as f64)),
         ("missing_count", Some(summary.missing_count as f64)),
@@ -292,7 +323,7 @@ fn append_statistics(rows: &mut Vec<Vec<CellValue>>, summary: &StatisticsSummary
     rows.extend(entries.into_iter().map(|(name, value)| {
         summary_row(
             CellValue::from_text(name),
-            number_cell(value, precision),
+            number_cell(value, precision, rounding),
             CellValue::Empty,
             CellValue::Empty,
         )
@@ -300,7 +331,7 @@ fn append_statistics(rows: &mut Vec<Vec<CellValue>>, summary: &StatisticsSummary
     for percentile in &summary.percentiles {
         rows.push(summary_row(
             CellValue::Text(format!("percentile_{}", percentile.percentile)),
-            number_cell(percentile.value, precision),
+            number_cell(percentile.value, precision, rounding),
             CellValue::Empty,
             CellValue::Empty,
         ));
@@ -308,7 +339,7 @@ fn append_statistics(rows: &mut Vec<Vec<CellValue>>, summary: &StatisticsSummary
     for mode in &summary.modes {
         rows.push(summary_row(
             CellValue::from_text("mode"),
-            number_cell(Some(*mode), precision),
+            number_cell(Some(*mode), precision, rounding),
             CellValue::Empty,
             CellValue::Empty,
         ));
@@ -316,15 +347,15 @@ fn append_statistics(rows: &mut Vec<Vec<CellValue>>, summary: &StatisticsSummary
     for frequency in &summary.frequency {
         rows.push(summary_row(
             CellValue::from_text("frequency"),
-            number_cell(Some(frequency.value), precision),
+            number_cell(Some(frequency.value), precision, rounding),
             CellValue::Integer(frequency.count as i64),
-            number_cell(Some(frequency.percentage), precision),
+            number_cell(Some(frequency.percentage), precision, rounding),
         ));
     }
     for outlier in &summary.outliers {
         rows.push(summary_row(
             CellValue::from_text("outlier"),
-            number_cell(Some(outlier.value), precision),
+            number_cell(Some(outlier.value), precision, rounding),
             CellValue::Integer(outlier.data_row as i64),
             CellValue::Empty,
         ));
@@ -340,16 +371,16 @@ fn summary_row(
     vec![metric, value, count, percentage]
 }
 
-fn number_cell(value: Option<f64>, precision: u8) -> CellValue {
+fn number_cell(value: Option<f64>, precision: u8, rounding: RoundingMode) -> CellValue {
     value.map_or(CellValue::Empty, |value| {
-        CellValue::Number(round(value, precision))
+        CellValue::Number(round(value, precision, rounding))
     })
 }
 
-fn formula_cell(value: &FormulaValue, precision: u8) -> CellValue {
+fn formula_cell(value: &FormulaValue, precision: u8, rounding: RoundingMode) -> CellValue {
     match value {
         FormulaValue::Empty => CellValue::Empty,
-        FormulaValue::Number(value) => CellValue::Number(round(*value, precision)),
+        FormulaValue::Number(value) => CellValue::Number(round(*value, precision, rounding)),
         FormulaValue::Text(value) => CellValue::Text(value.clone()),
         FormulaValue::Boolean(value) => CellValue::Boolean(*value),
     }
@@ -365,7 +396,10 @@ fn category_cell(value: &super::CategoryValue) -> CellValue {
     }
 }
 
-fn round(value: f64, precision: u8) -> f64 {
+fn round(value: f64, precision: u8, rounding: RoundingMode) -> f64 {
+    if rounding == RoundingMode::None {
+        return value;
+    }
     let factor = 10_f64.powi(i32::from(precision));
     if value.abs() > f64::MAX / factor {
         value
@@ -424,6 +458,7 @@ mod tests {
 
     use super::{
         build_output_table, read_preview, write_output, OutputConfig, OutputFormat, OutputMode,
+        RoundingMode,
     };
     use crate::engines::{
         spreadsheet_calculator::{CalculationOutput, CalculationValues},
@@ -479,6 +514,25 @@ mod tests {
         assert_eq!(output.rows[0].len(), 2);
         assert_eq!(output.rows[1][0], CellValue::Number(1.25));
         assert_eq!(output.rows[1][1], CellValue::Number(3.75));
+    }
+
+    #[test]
+    fn rounding_mode_none_preserves_full_numeric_precision() {
+        let result = result(CalculationValues::Scalar(Some(1.23456)));
+        let output = build_output_table(
+            &Table::new("test", vec![vec![CellValue::from_text("value")]])
+                .expect("source table should be valid"),
+            true,
+            &result,
+            &OutputConfig {
+                numeric_precision: 2,
+                rounding: RoundingMode::None,
+                ..OutputConfig::default()
+            },
+        )
+        .expect("summary output should be built");
+
+        assert_eq!(output.rows[1][1], CellValue::Number(1.23456));
     }
 
     #[test]

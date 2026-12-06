@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#F7F9FC">
+  <meta name="description" content="Run FileFlow file processing tasks with upload validation, dynamic task options, and direct result download.">
+  <title>Task Workspace — FileFlow</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <script src="task-catalog.js" defer></script>
+  <script src="task.js" defer></script>
+</head>
+<body class="task-page-body">
+  <a class="skip-link" href="#main-content">Skip to content</a>
+
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" href="index.html" aria-label="FileFlow home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
+            <path d="M6.5 3.75h6.75L17.75 8.25v11.5a1.5 1.5 0 0 1-1.5 1.5h-9.75a1.5 1.5 0 0 1-1.5-1.5v-14.5a1.5 1.5 0 0 1 1.5-1.5Z" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/>
+            <path d="M13 4v4.5h4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M8.5 12.75h7M8.5 16h4.25" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <span class="brand-name">FileFlow</span>
+      </a>
+
+      <nav class="desktop-nav" aria-label="Main navigation">
+        <a class="nav-link" href="index.html">Home</a>
+        <a class="nav-link" href="all-tasks.html" aria-current="page">All tasks</a>
+        <a class="nav-link" href="workflow.html">Docs Workflow</a>
+      </nav>
+
+      <div class="header-actions">
+        <button class="mobile-nav-toggle" id="mobile-nav-toggle" type="button" aria-label="Open navigation menu" aria-expanded="false" aria-controls="mobile-menu">
+          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M3 5.5h14M3 10h14M3 14.5h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <dialog class="mobile-menu" id="mobile-menu" aria-labelledby="mobile-menu-title">
+    <div class="mobile-menu-panel">
+      <div class="mobile-menu-heading">
+        <h2 id="mobile-menu-title">Navigation</h2>
+        <button class="mobile-menu-close" id="mobile-menu-close" type="button" aria-label="Close navigation menu">
+          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="m5 5 10 10M15 5 5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <nav class="mobile-nav" aria-label="Mobile navigation">
+        <a class="nav-link" href="index.html">Home</a>
+        <a class="nav-link" href="all-tasks.html" aria-current="page">All tasks <span class="availability-label">60 tools</span></a>
+        <a class="nav-link" href="workflow.html">Docs Workflow <span class="availability-label">Studio</span></a>
+      </nav>
+    </div>
+  </dialog>
+
+  <main id="main-content">
+    <section class="task-hero" aria-labelledby="task-title">
+      <div class="shell">
+        <div class="task-topbar">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <a href="index.html">Home</a>
+            <span aria-hidden="true">→</span>
+            <a href="all-tasks.html">All Tasks</a>
+            <span aria-hidden="true">→</span>
+            <span id="breadcrumb-current">Task</span>
+          </nav>
+          <a class="back-catalog-link" href="all-tasks.html">
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M12.5 5 7.5 10l5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Back to catalogue
+          </a>
+        </div>
+
+        <div class="task-header-card" id="task-header-card">
+          <div class="task-header-main">
+            <div class="task-header-badges">
+              <span class="task-category-pill" id="task-category-pill">Category</span>
+              <span class="task-availability-pill" id="task-availability-pill">Checking backend…</span>
+              <span class="task-price-pill" id="task-price-pill">₹10 per task</span>
+            </div>
+            <h1 id="task-title">Loading task…</h1>
+            <p class="task-header-desc" id="task-desc">Preparing task configuration and accepted file formats.</p>
+            <div class="task-formats-meta" id="task-formats-meta">
+              <span class="format-meta-group"><strong>Input:</strong> <span id="task-input-formats">—</span></span>
+              <span class="format-meta-sep" aria-hidden="true">·</span>
+              <span class="format-meta-group"><strong>Output:</strong> <span id="task-output-formats">—</span></span>
+              <span class="format-meta-sep" aria-hidden="true">·</span>
+              <span class="format-meta-group"><strong>Files:</strong> <span id="task-file-rule">—</span></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="task-not-found" id="task-not-found" hidden>
+          <h2>Task not found</h2>
+          <p id="task-not-found-copy">The requested task ID could not be found in the FileFlow catalogue.</p>
+          <a class="button-primary" href="all-tasks.html">Browse all tasks</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="task-workspace-band" id="task-workspace-band" aria-label="Task processing workspace">
+      <div class="shell">
+        <div class="task-workspace-grid" id="task-workspace-grid">
+          <div class="task-primary-col">
+            <div class="task-card-panel upload-card-panel">
+              <div class="panel-header">
+                <div>
+                  <h2>1. Upload files</h2>
+                  <p id="upload-helper-text">Select or drop your file to begin.</p>
+                </div>
+                <span class="panel-limit-badge" id="upload-limit-badge" hidden></span>
+              </div>
+
+              <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-labelledby="upload-drop-title" aria-describedby="upload-helper-text">
+                <span class="upload-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none">
+                    <path d="M12 15V4m0 0L8 8m4-4 4 4M5 14v4.25c0 .97.78 1.75 1.75 1.75h10.5c.97 0 1.75-.78 1.75-1.75V14" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                </span>
+                <p class="drop-title" id="upload-drop-title">Drop your file here</p>
+                <p class="drop-subtitle" id="upload-drop-subtitle">Or browse from your device.</p>
+                <span class="button-primary browse-label">Browse files</span>
+              </div>
+              <input class="file-picker" id="file-input" type="file" tabindex="-1" aria-hidden="true">
+
+              <div class="selected-files" id="selected-files" hidden>
+                <div class="selected-files-heading">
+                  <h3>Selected files</h3>
+                  <span class="file-count" id="file-count">0 files</span>
+                </div>
+                <ul class="file-list" id="file-list" aria-label="Selected files"></ul>
+              </div>
+              <p class="file-message" id="file-message" role="status" aria-live="polite" aria-atomic="true"></p>
+            </div>
+
+            <div class="task-card-panel processing-card-panel">
+              <div class="panel-header">
+                <div>
+                  <h2>2. Process &amp; status</h2>
+                  <p id="processing-price-note">Task fee: ₹10 per completed run. No payment is charged if processing fails.</p>
+                </div>
+              </div>
+
+              <div class="processing-actions">
+                <button class="button-primary" id="process-button" type="button" disabled>Run task (₹10)</button>
+                <button class="button-secondary" id="retry-button" type="button" hidden>Retry</button>
+              </div>
+
+              <div class="progress-wrap" id="progress-wrap" hidden>
+                <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-bar">
+                  <div class="progress-fill" id="progress-fill"></div>
+                </div>
+                <span class="progress-label" id="progress-label">0%</span>
+              </div>
+
+              <div class="status-banner" id="status-banner" role="status" aria-live="polite" hidden></div>
+            </div>
+
+            <div class="task-card-panel result-card-panel" id="result-panel" hidden>
+              <div class="panel-header">
+                <div>
+                  <h2>3. Output result</h2>
+                  <p id="result-summary-text">Your processed files are ready to download.</p>
+                </div>
+              </div>
+              <ul class="result-list" id="result-list" aria-label="Output files"></ul>
+              <div class="result-preview" id="result-preview" hidden></div>
+              <p class="retention-note" id="retention-note"></p>
+            </div>
+          </div>
+
+          <aside class="task-properties-col" id="properties-panel" aria-label="Task options" hidden>
+            <div class="task-card-panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Options</h2>
+                  <p>Configure parameters for this task.</p>
+                </div>
+              </div>
+              <form class="properties-form" id="properties-form" novalidate></form>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <a class="footer-brand" href="index.html" aria-label="FileFlow home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
+            <path d="M6.5 3.75h6.75L17.75 8.25v11.5a1.5 1.5 0 0 1-1.5 1.5h-9.75a1.5 1.5 0 0 1-1.5-1.5v-14.5a1.5 1.5 0 0 1 1.5-1.5Z" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/>
+            <path d="M13 4v4.5h4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M8.5 12.75h7M8.5 16h4.25" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <span>FileFlow</span>
+      </a>
+      <p>Every file task. One simple workspace.</p>
+      <span class="footer-note">₹10 per task · Secure temporary workspace</span>
+    </div>
+  </footer>
+</body>
+</html>

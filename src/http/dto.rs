@@ -8,6 +8,7 @@ use crate::{
     },
     file_store::{FileArtifact, ResultArtifact},
     processing::FileMetadata,
+    processor::{InputFileSpec, ParameterFieldSpec, ProcessorMetadata},
 };
 
 #[derive(Serialize)]
@@ -107,9 +108,42 @@ pub struct TaskDto {
     pub task_id: String,
     pub category: String,
     pub display_name: String,
+    pub description: String,
     pub supported_input_formats: Vec<String>,
+    pub input_files: InputFileSpec,
+    pub parameters: Vec<ParameterFieldSpec>,
+    pub default_configuration: serde_json::Value,
     pub supported_output_formats: Vec<String>,
+    pub output_description: String,
     pub supports_multiple_inputs: bool,
+    pub workflow_compatible: bool,
+}
+
+impl From<ProcessorMetadata> for TaskDto {
+    fn from(meta: ProcessorMetadata) -> Self {
+        Self {
+            task_id: meta.task_id.to_owned(),
+            category: meta.category.to_owned(),
+            display_name: meta.display_name.to_owned(),
+            description: meta.description.to_owned(),
+            supported_input_formats: meta
+                .supported_input_formats
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect(),
+            input_files: meta.input_files,
+            parameters: meta.parameters,
+            default_configuration: meta.default_configuration,
+            supported_output_formats: meta
+                .supported_output_formats
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect(),
+            output_description: meta.output_description.to_owned(),
+            supports_multiple_inputs: meta.supports_multiple_inputs,
+            workflow_compatible: meta.workflow_compatible,
+        }
+    }
 }
 
 #[derive(Serialize)]

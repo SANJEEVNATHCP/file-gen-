@@ -946,7 +946,12 @@ impl<'a> OperationContext<'a> {
                 NumericCell::NonFinite(_) => non_finite_count += 1,
                 NumericCell::Value(_) => {}
             }
-            values.push(apply_numeric_policy(converted, data_row, &name, self.policy)?);
+            values.push(apply_numeric_policy(
+                converted,
+                data_row,
+                &name,
+                self.policy,
+            )?);
         }
         Ok(NumericColumn {
             name,
@@ -1439,7 +1444,8 @@ mod tests {
             numeric_policy: CellNumericPolicy::default(),
             selected_columns: vec![],
             missing_value_count: 0,
-            precision: crate::engines::spreadsheet_calculator::foundation::PrecisionPolicy::default(),
+            precision: crate::engines::spreadsheet_calculator::foundation::PrecisionPolicy::default(
+            ),
             extras: std::collections::BTreeMap::new(),
         };
         let result = CalculationResult {

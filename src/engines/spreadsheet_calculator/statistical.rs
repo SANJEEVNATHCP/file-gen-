@@ -11,6 +11,7 @@ const MAX_PERCENTILES: usize = 1_000;
 #[serde(rename_all = "snake_case")]
 pub enum OutlierMethod {
     TukeyIqr,
+    ZScore,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -64,6 +65,7 @@ pub fn summarize(
     policy: NumericPolicy,
     percentiles: &[f64],
     outlier_method: OutlierMethod,
+    outlier_threshold: Option<f64>,
 ) -> Result<StatisticsSummary, AppError> {
     if percentiles.len() > MAX_PERCENTILES {
         return Err(statistics_error(
@@ -78,6 +80,12 @@ pub fn summarize(
         return Err(statistics_error(
             "percentiles",
             "percentiles must be finite values from 0 through 100",
+        ));
+    }
+    if outlier_threshold.is_some_and(|threshold| !threshold.is_finite() || threshold <= 0.0) {
+        return Err(statistics_error(
+            "outlier_threshold",
+            "outlier threshold must be a finite positive value",
         ));
     }
 
@@ -112,11 +120,18 @@ pub fn summarize(
     } else {
         Vec::new()
     };
-    let outliers = match outlier_method {
-        OutlierMethod::TukeyIqr => tukey_outliers(&rows, first_quartile, third_quartile)?,
-    };
+    let mean = average(&numeric);
     let variance_population = variance(&numeric, false);
     let variance_sample = variance(&numeric, true);
+    let outliers = match outlier_method {
+        OutlierMethod::TukeyIqr => tukey_outliers(&rows, first_quartile, third_quartile)?,
+        OutlierMethod::ZScore => zscore_outliers(
+            &rows,
+            mean,
+            variance_population.map(f64::sqrt),
+            outlier_threshold.unwrap_or(3.0),
+        )?,
+    };
 
     let result = StatisticsSummary {
         count: numeric.len(),
@@ -124,7 +139,7 @@ pub fn summarize(
         invalid_count,
         minimum: sorted.first().copied(),
         maximum: sorted.last().copied(),
-        mean: average(&numeric),
+        mean,
         median,
         modes,
         first_quartile,
@@ -296,6 +311,35 @@ fn tukey_outliers(
         .collect())
 }
 
+fn zscore_outliers(
+    rows: &[(usize, f64)],
+    mean: Option<f64>,
+    standard_deviation: Option<f64>,
+    threshold: f64,
+) -> Result<Vec<Outlier>, AppError> {
+    let (Some(mean), Some(standard_deviation)) = (mean, standard_deviation) else {
+        return Ok(Vec::new());
+    };
+    if standard_deviation == 0.0 {
+        return Ok(Vec::new());
+    }
+    let cutoff = standard_deviation * threshold;
+    if !cutoff.is_finite() {
+        return Err(statistics_error(
+            "values",
+            "outlier threshold is not finite",
+        ));
+    }
+    Ok(rows
+        .iter()
+        .filter(|(_, value)| (value - mean).abs() > cutoff)
+        .map(|(data_row, value)| Outlier {
+            data_row: *data_row,
+            value: *value,
+        })
+        .collect())
+}
+
 fn statistics_error(parameter: &str, detail: &str) -> AppError {
     AppError::InvalidParameters {
         parameter: parameter.to_owned(),
@@ -326,6 +370,7 @@ mod tests {
         NumericPolicy {
             missing: MissingValuePolicy::Skip,
             invalid: InvalidValuePolicy::Skip,
+            ..NumericPolicy::default()
         }
     }
 
@@ -337,6 +382,7 @@ mod tests {
             policy(),
             &[0.0, 90.0, 100.0],
             OutlierMethod::TukeyIqr,
+            None,
         )
         .expect("statistics should succeed");
 
@@ -361,7 +407,7 @@ mod tests {
 
     #[test]
     fn returns_unavailable_statistics_for_empty_or_constant_data() {
-        let empty = summarize(&[], policy(), &[50.0], OutlierMethod::TukeyIqr)
+        let empty = summarize(&[], policy(), &[50.0], OutlierMethod::TukeyIqr, None)
             .expect("empty statistics should be represented");
         assert_eq!(empty.count, 0);
         assert_eq!(empty.median, None);
@@ -387,12 +433,44 @@ mod tests {
     #[test]
     fn validates_requested_percentiles() {
         let values = cells(&["1"]);
-        assert!(summarize(&refs(&values), policy(), &[101.0], OutlierMethod::TukeyIqr).is_err());
+        assert!(summarize(
+            &refs(&values),
+            policy(),
+            &[101.0],
+            OutlierMethod::TukeyIqr,
+            None
+        )
+        .is_err());
         assert!(summarize(
             &refs(&values),
             policy(),
             &vec![50.0; 1_001],
-            OutlierMethod::TukeyIqr
+            OutlierMethod::TukeyIqr,
+            None
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn detects_zscore_outliers_with_a_configurable_threshold() {
+        let values = cells(&["10", "10", "10", "10", "100"]);
+        let result = summarize(
+            &refs(&values),
+            policy(),
+            &[],
+            OutlierMethod::ZScore,
+            Some(1.5),
+        )
+        .expect("z-score statistics should succeed");
+
+        assert_eq!(result.outliers.len(), 1);
+        assert_eq!(result.outliers[0].value, 100.0);
+        assert!(summarize(
+            &refs(&values),
+            policy(),
+            &[],
+            OutlierMethod::ZScore,
+            Some(0.0)
         )
         .is_err());
     }

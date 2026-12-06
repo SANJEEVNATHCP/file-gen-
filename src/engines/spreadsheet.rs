@@ -2,13 +2,13 @@ use std::{collections::HashSet, fs, path::Path, sync::Arc};
 
 use calamine::{open_workbook_auto, Data, Reader};
 use rust_xlsxwriter::{Workbook, Worksheet};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 
 use crate::{
     error::AppError,
     processing::{ProcessInput, ProcessOutput, ProcessingContext},
-    processor::{Processor, ProcessorFuture},
+    processor::{param, InputFileSpec, Processor, ProcessorFuture, ProcessorMetadata},
     registry::TaskRegistry,
 };
 
@@ -106,6 +106,134 @@ struct SpreadsheetProcessor {
 impl Processor for SpreadsheetProcessor {
     fn task_type(&self) -> &'static str {
         self.task.id()
+    }
+
+    fn supported_input_formats(&self) -> &'static [&'static str] {
+        &["xls", "xlsx"]
+    }
+
+    fn supported_output_formats(&self) -> &'static [&'static str] {
+        match self.task {
+            SpreadsheetTask::ToCsv => &["csv"],
+            _ => &["xlsx"],
+        }
+    }
+
+    fn metadata(&self) -> ProcessorMetadata {
+        let (display_name, description, parameters, default_configuration, output_description) = match self.task {
+            SpreadsheetTask::Cleaner => (
+                "Clean Spreadsheet",
+                "Trim whitespace and normalize empty cells across all worksheets.",
+                vec![param("has_headers", "boolean", false, "Treat first row as headers", Some(json!(true)), &[])],
+                json!({ "has_headers": true }),
+                "Cleaned XLSX workbook.",
+            ),
+            SpreadsheetTask::RemoveDuplicateRows => (
+                "Remove Duplicate Rows",
+                "Remove duplicate rows from the selected worksheet while keeping the first occurrence.",
+                vec![
+                    param("sheet", "string", false, "Worksheet name (defaults to first sheet)", None, &[]),
+                    param("has_headers", "boolean", false, "Preserve first row as header", Some(json!(true)), &[]),
+                ],
+                json!({ "has_headers": true }),
+                "XLSX workbook with duplicate rows removed.",
+            ),
+            SpreadsheetTask::SplitColumn => (
+                "Split Column",
+                "Split a column into multiple columns using a separator.",
+                vec![
+                    param("column", "string|integer", true, "Header name or 1-based column index", None, &[]),
+                    param("separator", "string", true, "Delimiter string to split on", None, &[]),
+                    param("sheet", "string", false, "Worksheet name (defaults to first sheet)", None, &[]),
+                    param("has_headers", "boolean", false, "Treat first row as headers", Some(json!(true)), &[]),
+                ],
+                json!({ "has_headers": true }),
+                "XLSX workbook with the split columns.",
+            ),
+            SpreadsheetTask::MergeColumns => (
+                "Merge Columns",
+                "Combine two or more columns into a single column.",
+                vec![
+                    param("columns", "array<string|integer>", true, "Columns to merge in order", None, &[]),
+                    param("separator", "string", false, "Separator placed between merged values", Some(json!(" ")), &[]),
+                    param("sheet", "string", false, "Worksheet name (defaults to first sheet)", None, &[]),
+                    param("has_headers", "boolean", false, "Treat first row as headers", Some(json!(true)), &[]),
+                ],
+                json!({ "separator": " ", "has_headers": true }),
+                "XLSX workbook with merged column.",
+            ),
+            SpreadsheetTask::Sort => (
+                "Sort Spreadsheet",
+                "Sort rows by a selected column in ascending or descending order.",
+                vec![
+                    param("column", "string|integer", true, "Header name or 1-based column index", None, &[]),
+                    param("order", "string", false, "Sort order", Some(json!("asc")), &["asc", "desc"]),
+                    param("sheet", "string", false, "Worksheet name (defaults to first sheet)", None, &[]),
+                    param("has_headers", "boolean", false, "Treat first row as headers", Some(json!(true)), &[]),
+                ],
+                json!({ "order": "asc", "has_headers": true }),
+                "Sorted XLSX workbook.",
+            ),
+            SpreadsheetTask::RemoveEmptyRowsColumns => (
+                "Remove Empty Rows and Columns",
+                "Strip completely empty rows and columns from the selected worksheet.",
+                vec![
+                    param("sheet", "string", false, "Worksheet name (defaults to first sheet)", None, &[]),
+                    param("has_headers", "boolean", false, "Treat first row as headers", Some(json!(true)), &[]),
+                ],
+                json!({ "has_headers": true }),
+                "XLSX workbook without empty rows or columns.",
+            ),
+            SpreadsheetTask::MergeSheets => (
+                "Merge Sheets",
+                "Consolidate all worksheets in a workbook into a single Merged worksheet.",
+                vec![param("has_headers", "boolean", false, "Avoid repeating header rows from later sheets", Some(json!(true)), &[])],
+                json!({ "has_headers": true }),
+                "XLSX workbook containing a single Merged worksheet.",
+            ),
+            SpreadsheetTask::SplitSheets => (
+                "Split Sheets",
+                "Export each worksheet tab into its own standalone XLSX workbook.",
+                vec![],
+                json!({}),
+                "One XLSX workbook per worksheet.",
+            ),
+            SpreadsheetTask::ExtractSheet => (
+                "Extract Sheet",
+                "Extract a single named worksheet into a standalone XLSX workbook.",
+                vec![param("sheet", "string", true, "Worksheet name to extract", None, &[])],
+                json!({}),
+                "XLSX workbook containing only the selected worksheet.",
+            ),
+            SpreadsheetTask::ToCsv => (
+                "Excel to CSV",
+                "Export a worksheet to a delimited CSV file.",
+                vec![
+                    param("sheet", "string", false, "Worksheet name (defaults to first sheet)", None, &[]),
+                    param("delimiter", "string", false, "Output CSV delimiter", Some(json!(",")), &[",", ";", "\\t", "|"]),
+                ],
+                json!({ "delimiter": "," }),
+                "CSV file exported from the selected worksheet.",
+            ),
+        };
+        ProcessorMetadata {
+            task_id: self.task.id(),
+            display_name,
+            category: "spreadsheet",
+            description,
+            supported_input_formats: self.supported_input_formats(),
+            input_files: InputFileSpec {
+                min_files: 1,
+                max_files: 1,
+                optional_files: 0,
+            },
+            parameters,
+            default_configuration,
+            supported_output_formats: self.supported_output_formats(),
+            output_description,
+            supports_multiple_inputs: false,
+            workflow_compatible: true,
+        }
     }
 
     fn process<'a>(

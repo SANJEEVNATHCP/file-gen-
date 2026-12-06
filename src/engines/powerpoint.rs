@@ -5,13 +5,13 @@ use std::{
 };
 
 use pptx::Presentation;
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 
 use crate::{
     error::AppError,
     processing::{ProcessInput, ProcessOutput, ProcessingContext},
-    processor::{Processor, ProcessorFuture},
+    processor::{param, InputFileSpec, Processor, ProcessorFuture, ProcessorMetadata},
     registry::TaskRegistry,
 };
 
@@ -84,6 +84,73 @@ struct PowerPointProcessor {
 impl Processor for PowerPointProcessor {
     fn task_type(&self) -> &'static str {
         self.task.id()
+    }
+
+    fn supported_input_formats(&self) -> &'static [&'static str] {
+        &["pptx"]
+    }
+
+    fn supported_output_formats(&self) -> &'static [&'static str] {
+        match self.task {
+            PowerPointTask::Merger | PowerPointTask::Splitter => &["pptx"],
+            PowerPointTask::FormatConverter => &["pdf"],
+            PowerPointTask::SlideImageExporter => &["png"],
+        }
+    }
+
+    fn metadata(&self) -> ProcessorMetadata {
+        let (display_name, description, min_files, max_files, parameters, output_description, workflow_compatible) = match self.task {
+            PowerPointTask::Merger => (
+                "Merge Presentations",
+                "Combine 2 to 10 PPTX presentations into a single deck.",
+                2, MAX_POWERPOINT_INPUTS,
+                vec![],
+                "Single merged PPTX presentation.",
+                true,
+            ),
+            PowerPointTask::Splitter => (
+                "Split Presentation",
+                "Split a PPTX presentation by slide ranges or individual slides.",
+                1, 1,
+                vec![param("slide_ranges", "array<[integer, integer]>", false, "1-based [start, end] slide ranges (defaults to 1 slide per file)", None, &[])],
+                "One PPTX file per requested slide range.",
+                true,
+            ),
+            PowerPointTask::FormatConverter => (
+                "Convert Presentation Format",
+                "Convert a PPTX presentation to PDF (requires LibreOffice soffice at runtime).",
+                1, 1,
+                vec![],
+                "Converted PDF document.",
+                false,
+            ),
+            PowerPointTask::SlideImageExporter => (
+                "Export Slides as Images",
+                "Export presentation slides as PNG images (requires LibreOffice soffice at runtime).",
+                1, 1,
+                vec![],
+                "One PNG image per presentation slide.",
+                false,
+            ),
+        };
+        ProcessorMetadata {
+            task_id: self.task.id(),
+            display_name,
+            category: "powerpoint",
+            description,
+            supported_input_formats: self.supported_input_formats(),
+            input_files: InputFileSpec {
+                min_files,
+                max_files,
+                optional_files: 0,
+            },
+            parameters,
+            default_configuration: json!({}),
+            supported_output_formats: self.supported_output_formats(),
+            output_description,
+            supports_multiple_inputs: max_files > 1,
+            workflow_compatible,
+        }
     }
 
     fn process<'a>(

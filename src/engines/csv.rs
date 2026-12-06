@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 
 use crate::{
     error::AppError,
     processing::{ProcessInput, ProcessOutput, ProcessingContext},
-    processor::{Processor, ProcessorFuture},
+    processor::{param, InputFileSpec, Processor, ProcessorFuture, ProcessorMetadata},
     registry::TaskRegistry,
 };
 
@@ -83,6 +83,265 @@ struct CsvProcessor {
 impl Processor for CsvProcessor {
     fn task_type(&self) -> &'static str {
         self.task.id()
+    }
+
+    fn supported_input_formats(&self) -> &'static [&'static str] {
+        &["csv"]
+    }
+
+    fn supported_output_formats(&self) -> &'static [&'static str] {
+        match self.task {
+            CsvTask::ToExcel => &["xlsx"],
+            _ => &["csv"],
+        }
+    }
+
+    fn metadata(&self) -> ProcessorMetadata {
+        let (display_name, description, parameters, default_configuration, output_description) =
+            match self.task {
+                CsvTask::Cleaner => (
+                    "Clean CSV",
+                    "Trim whitespace and remove blank records from a CSV file.",
+                    vec![
+                        param(
+                            "delimiter",
+                            "string",
+                            false,
+                            "CSV delimiter",
+                            Some(json!(",")),
+                            &[",", ";", "\\t", "|"],
+                        ),
+                        param(
+                            "has_headers",
+                            "boolean",
+                            false,
+                            "Treat first row as headers",
+                            Some(json!(true)),
+                            &[],
+                        ),
+                    ],
+                    json!({ "delimiter": ",", "has_headers": true }),
+                    "Cleaned CSV file.",
+                ),
+                CsvTask::RemoveDuplicateRows => (
+                    "Remove Duplicate Rows",
+                    "Remove duplicate rows from a CSV file while preserving the first occurrence.",
+                    vec![
+                        param(
+                            "delimiter",
+                            "string",
+                            false,
+                            "CSV delimiter",
+                            Some(json!(",")),
+                            &[",", ";", "\\t", "|"],
+                        ),
+                        param(
+                            "has_headers",
+                            "boolean",
+                            false,
+                            "Preserve first row as header",
+                            Some(json!(true)),
+                            &[],
+                        ),
+                    ],
+                    json!({ "delimiter": ",", "has_headers": true }),
+                    "Deduplicated CSV file.",
+                ),
+                CsvTask::SplitColumn => (
+                    "Split Column",
+                    "Split a CSV column into multiple columns using a separator.",
+                    vec![
+                        param(
+                            "column",
+                            "string|integer",
+                            true,
+                            "Header name or 1-based column index",
+                            None,
+                            &[],
+                        ),
+                        param(
+                            "separator",
+                            "string",
+                            true,
+                            "Delimiter string to split on",
+                            None,
+                            &[],
+                        ),
+                        param(
+                            "delimiter",
+                            "string",
+                            false,
+                            "CSV delimiter",
+                            Some(json!(",")),
+                            &[",", ";", "\\t", "|"],
+                        ),
+                        param(
+                            "has_headers",
+                            "boolean",
+                            false,
+                            "Treat first row as headers",
+                            Some(json!(true)),
+                            &[],
+                        ),
+                    ],
+                    json!({ "delimiter": ",", "has_headers": true }),
+                    "CSV file with split columns.",
+                ),
+                CsvTask::MergeColumns => (
+                    "Merge Columns",
+                    "Merge two or more CSV columns into a single column.",
+                    vec![
+                        param(
+                            "columns",
+                            "array<string|integer>",
+                            true,
+                            "Columns to merge in order",
+                            None,
+                            &[],
+                        ),
+                        param(
+                            "separator",
+                            "string",
+                            false,
+                            "Separator between merged values",
+                            Some(json!(" ")),
+                            &[],
+                        ),
+                        param(
+                            "delimiter",
+                            "string",
+                            false,
+                            "CSV delimiter",
+                            Some(json!(",")),
+                            &[",", ";", "\\t", "|"],
+                        ),
+                        param(
+                            "has_headers",
+                            "boolean",
+                            false,
+                            "Treat first row as headers",
+                            Some(json!(true)),
+                            &[],
+                        ),
+                    ],
+                    json!({ "separator": " ", "delimiter": ",", "has_headers": true }),
+                    "CSV file with merged column.",
+                ),
+                CsvTask::ConvertDelimiter => (
+                    "Convert Delimiter",
+                    "Convert a CSV file from one delimiter to another.",
+                    vec![
+                        param(
+                            "from_delimiter",
+                            "string",
+                            true,
+                            "Input CSV delimiter",
+                            None,
+                            &[",", ";", "\\t", "|"],
+                        ),
+                        param(
+                            "to_delimiter",
+                            "string",
+                            true,
+                            "Output CSV delimiter",
+                            None,
+                            &[",", ";", "\\t", "|"],
+                        ),
+                        param(
+                            "has_headers",
+                            "boolean",
+                            false,
+                            "Treat first row as headers",
+                            Some(json!(true)),
+                            &[],
+                        ),
+                    ],
+                    json!({ "has_headers": true }),
+                    "CSV file using the target delimiter.",
+                ),
+                CsvTask::Sort => (
+                    "Sort CSV",
+                    "Sort CSV rows by a selected column in ascending or descending order.",
+                    vec![
+                        param(
+                            "column",
+                            "string|integer",
+                            true,
+                            "Header name or 1-based column index",
+                            None,
+                            &[],
+                        ),
+                        param(
+                            "order",
+                            "string",
+                            false,
+                            "Sort order",
+                            Some(json!("asc")),
+                            &["asc", "desc"],
+                        ),
+                        param(
+                            "delimiter",
+                            "string",
+                            false,
+                            "CSV delimiter",
+                            Some(json!(",")),
+                            &[",", ";", "\\t", "|"],
+                        ),
+                        param(
+                            "has_headers",
+                            "boolean",
+                            false,
+                            "Treat first row as headers",
+                            Some(json!(true)),
+                            &[],
+                        ),
+                    ],
+                    json!({ "order": "asc", "delimiter": ",", "has_headers": true }),
+                    "Sorted CSV file.",
+                ),
+                CsvTask::ToExcel => (
+                    "CSV to Excel",
+                    "Convert a CSV file into a readable XLSX workbook.",
+                    vec![
+                        param(
+                            "delimiter",
+                            "string",
+                            false,
+                            "Input CSV delimiter",
+                            Some(json!(",")),
+                            &[",", ";", "\\t", "|"],
+                        ),
+                        param(
+                            "has_headers",
+                            "boolean",
+                            false,
+                            "Treat first row as headers",
+                            Some(json!(true)),
+                            &[],
+                        ),
+                    ],
+                    json!({ "delimiter": ",", "has_headers": true }),
+                    "XLSX workbook containing the CSV data on Sheet1.",
+                ),
+            };
+        ProcessorMetadata {
+            task_id: self.task.id(),
+            display_name,
+            category: "csv",
+            description,
+            supported_input_formats: self.supported_input_formats(),
+            input_files: InputFileSpec {
+                min_files: 1,
+                max_files: 1,
+                optional_files: 0,
+            },
+            parameters,
+            default_configuration,
+            supported_output_formats: self.supported_output_formats(),
+            output_description,
+            supports_multiple_inputs: false,
+            workflow_compatible: true,
+        }
     }
 
     fn process<'a>(

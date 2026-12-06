@@ -21,13 +21,13 @@ use lopdf::{
     Dictionary, Document, LoadOptions, Object, ObjectId, Stream,
 };
 use rand::Rng;
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 
 use crate::{
     error::AppError,
     processing::{FileMetadata, ProcessInput, ProcessOutput, ProcessingContext, ProcessingFile},
-    processor::{Processor, ProcessorFuture},
+    processor::{param, InputFileSpec, Processor, ProcessorFuture, ProcessorMetadata},
     registry::TaskRegistry,
 };
 
@@ -134,6 +134,253 @@ struct PdfProcessor {
 impl Processor for PdfProcessor {
     fn task_type(&self) -> &'static str {
         self.task.id()
+    }
+
+    fn supported_input_formats(&self) -> &'static [&'static str] {
+        match self.task {
+            PdfTask::ImagesToPdf => &["png", "jpg", "jpeg", "webp"],
+            _ => &["pdf"],
+        }
+    }
+
+    fn supported_output_formats(&self) -> &'static [&'static str] {
+        match self.task {
+            PdfTask::ToImages => &["png"],
+            PdfTask::ExtractImages => &["png", "jpg"],
+            _ => &["pdf"],
+        }
+    }
+
+    fn metadata(&self) -> ProcessorMetadata {
+        let (
+            display_name,
+            description,
+            min_files,
+            max_files,
+            parameters,
+            default_configuration,
+            output_description,
+        ) = match self.task {
+            PdfTask::Compress => (
+                "Compress PDF",
+                "Compress PDF streams and objects to reduce file size.",
+                1,
+                1,
+                vec![],
+                json!({}),
+                "Compressed PDF document.",
+            ),
+            PdfTask::Merge => (
+                "Merge PDFs",
+                "Combine 2 to 20 PDF documents into a single PDF.",
+                2,
+                20,
+                vec![],
+                json!({}),
+                "Single merged PDF document.",
+            ),
+            PdfTask::Split => (
+                "Split PDF",
+                "Split every page of a PDF into individual single-page PDFs.",
+                1,
+                1,
+                vec![],
+                json!({}),
+                "One PDF file per page.",
+            ),
+            PdfTask::ExtractPages => (
+                "Extract PDF Pages",
+                "Extract selected 1-based page numbers into a new PDF.",
+                1,
+                1,
+                vec![param(
+                    "pages",
+                    "integer[]",
+                    true,
+                    "1-based page numbers to extract",
+                    None,
+                    &[],
+                )],
+                json!({ "pages": [1] }),
+                "PDF containing only the selected pages.",
+            ),
+            PdfTask::DeletePages => (
+                "Delete PDF Pages",
+                "Remove selected 1-based page numbers from a PDF.",
+                1,
+                1,
+                vec![param(
+                    "pages",
+                    "integer[]",
+                    true,
+                    "1-based page numbers to delete",
+                    None,
+                    &[],
+                )],
+                json!({ "pages": [1] }),
+                "PDF with the selected pages removed.",
+            ),
+            PdfTask::RotatePages => (
+                "Rotate PDF Pages",
+                "Rotate all or selected pages by 90, 180, or 270 degrees.",
+                1,
+                1,
+                vec![
+                    param(
+                        "degrees",
+                        "integer",
+                        true,
+                        "Clockwise rotation angle",
+                        Some(json!(90)),
+                        &["90", "180", "270"],
+                    ),
+                    param(
+                        "pages",
+                        "integer[]",
+                        false,
+                        "Optional 1-based page numbers (defaults to all pages)",
+                        None,
+                        &[],
+                    ),
+                ],
+                json!({ "degrees": 90 }),
+                "PDF with rotated pages.",
+            ),
+            PdfTask::ReorderPages => (
+                "Reorder PDF Pages",
+                "Reorder all pages of a PDF using a complete 1-based permutation.",
+                1,
+                1,
+                vec![param(
+                    "order",
+                    "integer[]",
+                    true,
+                    "Complete 1-based page order",
+                    None,
+                    &[],
+                )],
+                json!({ "order": [1] }),
+                "PDF with pages in the requested order.",
+            ),
+            PdfTask::AddPageNumbers => (
+                "Add Page Numbers",
+                "Stamp sequential page numbers onto every page.",
+                1,
+                1,
+                vec![param(
+                    "start",
+                    "integer",
+                    false,
+                    "Starting page number (>= 1)",
+                    Some(json!(1)),
+                    &[],
+                )],
+                json!({ "start": 1 }),
+                "PDF with page numbers added.",
+            ),
+            PdfTask::AddWatermark => (
+                "Add Watermark",
+                "Overlay diagonal watermark text onto every page.",
+                1,
+                1,
+                vec![param(
+                    "text",
+                    "string",
+                    true,
+                    "Watermark text (1-80 characters)",
+                    None,
+                    &[],
+                )],
+                json!({ "text": "CONFIDENTIAL" }),
+                "Watermarked PDF document.",
+            ),
+            PdfTask::RemoveMetadata => (
+                "Remove PDF Metadata",
+                "Strip Info dictionary and XMP metadata from a PDF.",
+                1,
+                1,
+                vec![],
+                json!({}),
+                "PDF without document metadata.",
+            ),
+            PdfTask::ToImages => (
+                "PDF to Images",
+                "Render each PDF page as a PNG image.",
+                1,
+                1,
+                vec![],
+                json!({}),
+                "One PNG image per PDF page.",
+            ),
+            PdfTask::ImagesToPdf => (
+                "Images to PDF",
+                "Combine 1 to 100 PNG, JPEG, or WebP images into a PDF.",
+                1,
+                100,
+                vec![],
+                json!({}),
+                "PDF document containing one page per image.",
+            ),
+            PdfTask::ExtractImages => (
+                "Extract Images from PDF",
+                "Extract embedded raster images from a PDF.",
+                1,
+                1,
+                vec![],
+                json!({}),
+                "Extracted PNG or JPEG image files.",
+            ),
+            PdfTask::PageSizeConversion => (
+                "Change PDF Page Size",
+                "Scale PDF pages to a standard page size.",
+                1,
+                1,
+                vec![param(
+                    "size",
+                    "string",
+                    true,
+                    "Target page size",
+                    Some(json!("a4")),
+                    &["a4", "letter", "legal", "a3", "a5"],
+                )],
+                json!({ "size": "a4" }),
+                "PDF with resized pages.",
+            ),
+            PdfTask::Protect => (
+                "Protect PDF",
+                "Encrypt a PDF with AES-256 user password protection.",
+                1,
+                1,
+                vec![param(
+                    "password",
+                    "string",
+                    true,
+                    "User password for opening the PDF",
+                    None,
+                    &[],
+                )],
+                json!({}),
+                "Password-protected PDF document.",
+            ),
+        };
+        ProcessorMetadata {
+            task_id: self.task.id(),
+            display_name,
+            category: "pdf",
+            description,
+            supported_input_formats: self.supported_input_formats(),
+            input_files: InputFileSpec {
+                min_files,
+                max_files,
+                optional_files: 0,
+            },
+            parameters,
+            default_configuration,
+            supported_output_formats: self.supported_output_formats(),
+            output_description,
+            supports_multiple_inputs: max_files > 1,
+            workflow_compatible: true,
+        }
     }
 
     fn process<'a>(

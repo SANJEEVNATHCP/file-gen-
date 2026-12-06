@@ -5,13 +5,13 @@ use std::{
     sync::Arc,
 };
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 
 use crate::{
     error::AppError,
     processing::{ProcessInput, ProcessOutput, ProcessingContext},
-    processor::{Processor, ProcessorFuture},
+    processor::{param, InputFileSpec, Processor, ProcessorFuture, ProcessorMetadata},
     registry::TaskRegistry,
 };
 
@@ -85,6 +85,96 @@ struct TextProcessor {
 impl Processor for TextProcessor {
     fn task_type(&self) -> &'static str {
         self.task.id()
+    }
+
+    fn supported_input_formats(&self) -> &'static [&'static str] {
+        &["txt"]
+    }
+
+    fn supported_output_formats(&self) -> &'static [&'static str] {
+        match self.task {
+            TextTask::Merger | TextTask::Splitter => &["txt"],
+            TextTask::FormatConverter => &["html", "md", "txt"],
+        }
+    }
+
+    fn metadata(&self) -> ProcessorMetadata {
+        let (
+            display_name,
+            description,
+            min_files,
+            max_files,
+            parameters,
+            default_configuration,
+            output_description,
+        ) = match self.task {
+            TextTask::Merger => (
+                "Merge Text Files",
+                "Concatenate 2 to 100 UTF-8 text files with an optional separator.",
+                2,
+                MAX_TEXT_INPUTS,
+                vec![param(
+                    "separator",
+                    "string",
+                    false,
+                    "Separator inserted between files",
+                    Some(json!("\n")),
+                    &[],
+                )],
+                json!({ "separator": "\n" }),
+                "Single merged UTF-8 text file.",
+            ),
+            TextTask::Splitter => (
+                "Split Text File",
+                "Split a UTF-8 text file into chunks by line count.",
+                1,
+                1,
+                vec![param(
+                    "lines_per_file",
+                    "integer",
+                    false,
+                    "Maximum lines per output file",
+                    Some(json!(1000)),
+                    &[],
+                )],
+                json!({ "lines_per_file": 1000 }),
+                "Multiple UTF-8 text files.",
+            ),
+            TextTask::FormatConverter => (
+                "Convert Text Format",
+                "Convert a UTF-8 text file to escaped HTML, Markdown, or normalized plain text.",
+                1,
+                1,
+                vec![param(
+                    "output_format",
+                    "string",
+                    true,
+                    "Target text format",
+                    Some(json!("html")),
+                    &["html", "md", "txt"],
+                )],
+                json!({ "output_format": "html" }),
+                "Converted UTF-8 file in HTML, Markdown, or TXT format.",
+            ),
+        };
+        ProcessorMetadata {
+            task_id: self.task.id(),
+            display_name,
+            category: "text",
+            description,
+            supported_input_formats: self.supported_input_formats(),
+            input_files: InputFileSpec {
+                min_files,
+                max_files,
+                optional_files: 0,
+            },
+            parameters,
+            default_configuration,
+            supported_output_formats: self.supported_output_formats(),
+            output_description,
+            supports_multiple_inputs: max_files > 1,
+            workflow_compatible: true,
+        }
     }
 
     fn process<'a>(

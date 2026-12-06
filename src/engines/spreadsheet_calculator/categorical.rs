@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::{
     engines::tabular::{CellValue, Table},
@@ -29,6 +29,8 @@ pub enum MissingCategoryPolicy {
 pub struct CategoryNormalization {
     pub trim_whitespace: bool,
     pub lowercase_text: bool,
+    pub uppercase_text: bool,
+    pub title_case_text: bool,
 }
 
 impl Default for CategoryNormalization {
@@ -36,7 +38,23 @@ impl Default for CategoryNormalization {
         Self {
             trim_whitespace: false,
             lowercase_text: false,
+            uppercase_text: false,
+            title_case_text: false,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CategorySort {
+    CategoryAsc,
+    CountDesc,
+    ValueDesc,
+}
+
+impl Default for CategorySort {
+    fn default() -> Self {
+        Self::CategoryAsc
     }
 }
 
@@ -86,6 +104,7 @@ pub fn group_by(
     normalization: &CategoryNormalization,
     mappings: &[CategoryMapping],
     rare_count_below: Option<usize>,
+    sort: CategorySort,
 ) -> Result<Vec<CategoryGroup>, AppError> {
     if first_data_row > table.rows.len()
         || group_columns.is_empty()
@@ -106,6 +125,7 @@ pub fn group_by(
             "mapped numeric categories must be finite",
         ));
     }
+    validate_normalization(normalization)?;
 
     let mut groups: HashMap<Vec<CategoryKey>, GroupAccumulator> = HashMap::new();
     let rows = &table.rows[first_data_row..];
@@ -113,7 +133,7 @@ pub fn group_by(
         let mut categories = Vec::with_capacity(group_columns.len());
         let mut contains_missing = false;
         for column in group_columns {
-            let mut category = category_value(&row[*column]);
+            let mut category = category_value(&row[*column])?;
             category = normalize_category(category, normalization);
             category = apply_mapping(category, mappings, normalization);
             if matches!(category, CategoryValue::Missing) {
@@ -150,7 +170,7 @@ pub fn group_by(
         }
     }
 
-    let denominator = rows.len();
+    let denominator = groups.values().map(|group| group.count).sum::<usize>();
     let mut result = groups
         .into_values()
         .map(|group| CategoryGroup {
@@ -168,12 +188,7 @@ pub fn group_by(
             is_rare: rare_count_below.is_some_and(|threshold| group.count < threshold),
         })
         .collect::<Vec<_>>();
-    result.sort_by(|left, right| {
-        left.category
-            .iter()
-            .map(category_sort_key)
-            .cmp(right.category.iter().map(category_sort_key))
-    });
+    sort_groups(&mut result, sort);
     Ok(result)
 }
 
@@ -193,6 +208,7 @@ pub fn unique_category_count(
         normalization,
         &[],
         None,
+        CategorySort::CategoryAsc,
     )?
     .len())
 }
@@ -201,47 +217,53 @@ pub fn encode_categories(
     values: &[&CellValue],
     normalization: &CategoryNormalization,
     mappings: &[CategoryMapping],
-) -> Vec<Option<usize>> {
+) -> Result<Vec<Option<usize>>, AppError> {
+    validate_normalization(normalization)?;
+    let mut seen = HashSet::new();
     let mut unique = Vec::<(CategoryKey, CategoryValue)>::new();
     let mut keys = Vec::with_capacity(values.len());
     for value in values {
         let category = apply_mapping(
-            normalize_category(category_value(value), normalization),
+            normalize_category(category_value(value)?, normalization),
             mappings,
             normalization,
         );
         let key = category_key(&category);
-        if !matches!(key, CategoryKey::Missing)
-            && !unique.iter().any(|(existing, _)| *existing == key)
-        {
+        if !matches!(key, CategoryKey::Missing) && seen.insert(key.clone()) {
             unique.push((key.clone(), category));
         }
         keys.push(key);
     }
     unique.sort_by(|left, right| category_sort_key(&left.1).cmp(&category_sort_key(&right.1)));
-    keys.into_iter()
+    let encodings = unique
+        .iter()
+        .enumerate()
+        .map(|(index, (key, _))| (key.clone(), index + 1))
+        .collect::<HashMap<_, _>>();
+    Ok(keys
+        .into_iter()
         .map(|key| {
             if matches!(key, CategoryKey::Missing) {
                 None
             } else {
-                unique
-                    .iter()
-                    .position(|(existing, _)| *existing == key)
-                    .map(|index| index + 1)
+                encodings.get(&key).copied()
             }
         })
-        .collect()
+        .collect())
 }
 
-fn category_value(cell: &CellValue) -> CategoryValue {
+fn category_value(cell: &CellValue) -> Result<CategoryValue, AppError> {
     match cell {
-        CellValue::Empty => CategoryValue::Missing,
-        CellValue::Text(value) if value.trim().is_empty() => CategoryValue::Missing,
-        CellValue::Text(value) => CategoryValue::Text(value.clone()),
-        CellValue::Integer(value) => CategoryValue::Integer(*value),
-        CellValue::Number(value) if value.is_finite() => CategoryValue::Number(*value),
-        CellValue::Number(_) => CategoryValue::Missing,
-        CellValue::Boolean(value) => CategoryValue::Boolean(*value),
+        CellValue::Empty => Ok(CategoryValue::Missing),
+        CellValue::Text(value) if value.trim().is_empty() => Ok(CategoryValue::Missing),
+        CellValue::Text(value) => Ok(CategoryValue::Text(value.clone())),
+        CellValue::Integer(value) => Ok(CategoryValue::Integer(*value)),
+        CellValue::Number(value) if value.is_finite() => Ok(CategoryValue::Number(*value)),
+        CellValue::Number(_) => Err(invalid_category(
+            "categories",
+            "non-finite numeric values are not valid categories",
+        )),
+        CellValue::Boolean(value) => Ok(CategoryValue::Boolean(*value)),
     }
 }
 
@@ -261,6 +283,21 @@ fn normalize_category(
             }
             CategoryValue::Text(if normalization.lowercase_text {
                 text.to_lowercase()
+            } else if normalization.uppercase_text {
+                text.to_uppercase()
+            } else if normalization.title_case_text {
+                text.split_whitespace()
+                    .map(|word| {
+                        let mut characters = word.chars();
+                        characters
+                            .next()
+                            .map(|first| {
+                                first.to_uppercase().collect::<String>() + characters.as_str()
+                            })
+                            .unwrap_or_default()
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
             } else {
                 text
             })
@@ -296,6 +333,25 @@ fn category_key(value: &CategoryValue) -> CategoryKey {
     }
 }
 
+fn sort_groups(groups: &mut [CategoryGroup], sort: CategorySort) {
+    groups.sort_by(|left, right| {
+        let category_order = left
+            .category
+            .iter()
+            .map(category_sort_key)
+            .cmp(right.category.iter().map(category_sort_key));
+        match sort {
+            CategorySort::CategoryAsc => category_order,
+            CategorySort::CountDesc => right.count.cmp(&left.count).then(category_order),
+            CategorySort::ValueDesc => right
+                .sum
+                .unwrap_or(f64::NEG_INFINITY)
+                .total_cmp(&left.sum.unwrap_or(f64::NEG_INFINITY))
+                .then(category_order),
+        }
+    });
+}
+
 fn category_sort_key(value: &CategoryValue) -> String {
     match value {
         CategoryValue::Missing => "0:".to_owned(),
@@ -316,6 +372,19 @@ fn numeric_cell(cell: &CellValue) -> Option<f64> {
     value.is_finite().then_some(value)
 }
 
+fn validate_normalization(normalization: &CategoryNormalization) -> Result<(), AppError> {
+    let selected = usize::from(normalization.lowercase_text)
+        + usize::from(normalization.uppercase_text)
+        + usize::from(normalization.title_case_text);
+    if selected > 1 {
+        return Err(invalid_category(
+            "normalization",
+            "select at most one case normalization option",
+        ));
+    }
+    Ok(())
+}
+
 fn invalid_category(parameter: &str, detail: &str) -> AppError {
     AppError::InvalidParameters {
         parameter: parameter.to_owned(),
@@ -326,8 +395,8 @@ fn invalid_category(parameter: &str, detail: &str) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::{
-        encode_categories, group_by, CategoryMapping, CategoryNormalization, CategoryValue,
-        MissingCategoryPolicy,
+        encode_categories, group_by, CategoryMapping, CategoryNormalization, CategorySort,
+        CategoryValue, MissingCategoryPolicy,
     };
     use crate::engines::tabular::{CellValue, Table};
 
@@ -359,6 +428,7 @@ mod tests {
             &CategoryNormalization::default(),
             &[],
             None,
+            CategorySort::CategoryAsc,
         )
         .expect("grouping should succeed");
 
@@ -391,6 +461,7 @@ mod tests {
         let normalization = CategoryNormalization {
             trim_whitespace: true,
             lowercase_text: true,
+            ..CategoryNormalization::default()
         };
         let mapping = CategoryMapping {
             from: CategoryValue::Text("it".to_owned()),
@@ -405,6 +476,7 @@ mod tests {
             &normalization,
             &[mapping],
             Some(3),
+            CategorySort::CategoryAsc,
         )
         .expect("mapped grouping should succeed");
 
@@ -427,8 +499,87 @@ mod tests {
         let refs = values.iter().collect::<Vec<_>>();
 
         assert_eq!(
-            encode_categories(&refs, &CategoryNormalization::default(), &[]),
+            encode_categories(&refs, &CategoryNormalization::default(), &[])
+                .expect("encoding should succeed"),
             vec![Some(2), Some(1), Some(2), None]
+        );
+    }
+
+    #[test]
+    fn frequencies_only_include_rows_retained_by_missing_policy() {
+        let table = Table::new(
+            "test",
+            vec![
+                vec![CellValue::from_text("Category")],
+                vec![CellValue::from_text("A")],
+                vec![CellValue::from_text("B")],
+                vec![CellValue::Empty],
+            ],
+        )
+        .expect("category table should be valid");
+        let groups = group_by(
+            &table,
+            1,
+            &[0],
+            None,
+            MissingCategoryPolicy::Omit,
+            &CategoryNormalization::default(),
+            &[],
+            None,
+            CategorySort::CategoryAsc,
+        )
+        .expect("grouping should succeed");
+
+        assert_eq!(groups.len(), 2);
+        assert!(groups
+            .iter()
+            .all(|group| (group.frequency_percent - 50.0).abs() < f64::EPSILON));
+    }
+
+    #[test]
+    fn rejects_non_finite_category_values() {
+        let table = Table::new(
+            "test",
+            vec![
+                vec![CellValue::from_text("Value")],
+                vec![CellValue::Number(f64::NAN)],
+            ],
+        )
+        .expect("category table should be valid");
+
+        assert!(group_by(
+            &table,
+            1,
+            &[0],
+            None,
+            MissingCategoryPolicy::Omit,
+            &CategoryNormalization::default(),
+            &[],
+            None,
+            CategorySort::CategoryAsc,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn sorts_groups_by_requested_order() {
+        let groups = group_by(
+            &table(),
+            1,
+            &[0],
+            Some(1),
+            MissingCategoryPolicy::Omit,
+            &CategoryNormalization::default(),
+            &[],
+            None,
+            CategorySort::CountDesc,
+        )
+        .expect("grouping should succeed");
+
+        assert_eq!(groups.len(), 2);
+        assert_eq!(
+            groups[0].category,
+            vec![CategoryValue::Text("HR".to_owned())]
         );
     }
 }
