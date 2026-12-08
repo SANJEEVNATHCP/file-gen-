@@ -12,9 +12,10 @@
       case 400:
         return `Invalid request parameters.${detail || " Please check your file and selected options."}`;
       case 404:
+        return detail || "The requested file, result, or spreadsheet endpoint was not found. Check your backend API URL configuration.";
       case 405:
       case 501:
-        return "Spreadsheet calculation HTTP endpoints are not connected on the backend yet (only GET /health is currently exposed).";
+        return "The backend server rejected this request method or endpoint. Verify the FileFlow backend version and API URL.";
       case 413:
         return "File is too large. Maximum allowed size is 50 MB.";
       case 415:

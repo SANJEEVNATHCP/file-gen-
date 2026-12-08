@@ -942,4 +942,67 @@ mod tests {
         assert_eq!(report_after_drop.removed_files, 1);
         assert!(!path.exists());
     }
+
+    #[test]
+    fn persisted_metadata_recovers_after_store_restart() {
+        let root = std::env::temp_dir().join(format!(
+            "filework-restart-test-{:032x}",
+            rand::random::<u128>()
+        ));
+        let (file_id, res_id);
+        {
+            let store1 = FileStore::with_root_and_ttl(
+                Some(root.clone()),
+                std::time::Duration::from_secs(600),
+            )
+            .expect("store1 should initialize");
+            let (fid, fpath) = store1.new_file_id_and_path("txt").unwrap();
+            std::fs::write(&fpath, b"persisted").unwrap();
+            store1
+                .insert_file(FileArtifact {
+                    id: fid.clone(),
+                    path: fpath,
+                    file_name: "persisted.txt".to_owned(),
+                    extension: "txt".to_owned(),
+                    content_type: "text/plain".to_owned(),
+                    size_bytes: 9,
+                    created_at_unix: super::created_at_unix(),
+                    expires_at_unix: super::expires_at_unix(),
+                    spreadsheet_metadata: None,
+                })
+                .unwrap();
+
+            let (rid, rpath) = store1.new_result_id_and_path("txt").unwrap();
+            std::fs::write(&rpath, b"out").unwrap();
+            store1
+                .insert_result(super::ResultArtifact {
+                    id: rid.clone(),
+                    path: rpath,
+                    file_name: "out.txt".to_owned(),
+                    content_type: "text/plain".to_owned(),
+                    format: None,
+                    worksheet: None,
+                    status: "completed",
+                    size_bytes: 3,
+                    input_files: Vec::new(),
+                    source_ids: vec![fid.clone()],
+                    error: None,
+                    created_at_unix: super::created_at_unix(),
+                    expires_at_unix: super::expires_at_unix(),
+                })
+                .unwrap();
+            file_id = fid;
+            res_id = rid;
+        }
+
+        let store2 =
+            FileStore::with_root_and_ttl(Some(root.clone()), std::time::Duration::from_secs(600))
+                .expect("store2 should recover");
+        let recovered_file = store2.file(&file_id).expect("file should recover");
+        assert_eq!(recovered_file.file_name, "persisted.txt");
+        let recovered_res = store2.result(&res_id).expect("result should recover");
+        assert_eq!(recovered_res.file_name, "out.txt");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

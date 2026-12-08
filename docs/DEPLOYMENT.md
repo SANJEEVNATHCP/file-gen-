@@ -89,3 +89,38 @@ Ensure:
 - **Upload failures**: Check `FILEWORK_MAX_FILE_SIZE_BYTES` (default 50 MiB) and valid file extension/magic-byte signature.
 - **Backend URL misconfiguration**: Open browser DevTools Console/Network; if `FileFlowApi.resolveConfig().configured` is `false`, set `window.FILEFLOW_API_BASE` or `<meta name="fileflow-api-base">`.
 - **Storage persistence failures**: Verify `FILEWORK_STORAGE_ROOT` is writable and backed by persistent/shared storage across instances.
+
+---
+
+## E. Frontend API Endpoint Inventory
+
+All frontend API requests resolve through `design/api-config.js` (`window.FileFlowApi`):
+
+| Feature | Method | Path | Caller |
+|---|---|---|---|
+| Health check | `GET` | `/health` | `spreadsheet-api.js` |
+| Task listing | `GET` | `/api/tasks` | `mega-menu.js` |
+| Task configuration | `GET` | `/api/tasks/{id}/configuration` | `task.js` |
+| File upload | `POST` | `/api/files/upload` | `task.js`, `spreadsheet-api.js` |
+| File inspection | `GET` | `/api/files/{id}/inspect` | `task.js` |
+| Raw preview | `GET` | `/api/files/{id}/raw` | `task.js` |
+| PDF page thumbnail | `GET` | `/api/files/{id}/pdf/page/{page}` | `task.js` |
+| Validate config | `POST` | `/api/tasks/{id}/validate` | `task.js` |
+| Output preview | `POST` | `/api/tasks/{id}/preview` | `task.js` |
+| Run single task | `POST` | `/api/tasks/{id}/process` | `task.js` |
+| Run batch | `POST` | `/api/tasks/{id}/batch` | `task.js` |
+| Run workflow chain | `POST` | `/api/workflows/execute` | `task.js` |
+| Result download | `GET` | `/api/results/{id}/download` | `task.js`, `spreadsheet-api.js` |
+| Spreadsheet metadata | `GET` | `/api/spreadsheet/{id}/metadata` | `spreadsheet-api.js` |
+| Spreadsheet preview | `GET` | `/api/spreadsheet/{id}/preview` | `spreadsheet-api.js` |
+| Spreadsheet calculate | `POST` | `/api/spreadsheet/{id}/calculate` | `spreadsheet-api.js` |
+
+---
+
+## F. Production Launch Checklist
+
+- [ ] Rust container deployed with `PORT` and persistent `FILEWORK_STORAGE_ROOT`.
+- [ ] `GET https://YOUR-BACKEND-DOMAIN/health` returns `200 OK` (`ok`).
+- [ ] `FILEWORK_CORS_ALLOWED_ORIGIN` matches the exact Vercel `https://` origin.
+- [ ] `<meta name="fileflow-api-base" content="https://YOUR-BACKEND-DOMAIN">` (or `window.FILEFLOW_API_BASE`) configured in Vercel frontend.
+- [ ] Verified upload → inspect → preview → process → download from the live Vercel URL.

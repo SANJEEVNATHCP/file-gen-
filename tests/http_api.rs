@@ -2310,3 +2310,92 @@ async fn archive_preview_and_multi_instance_shared_storage_work() {
 
     let _ = std::fs::remove_dir_all(&shared_root);
 }
+
+#[tokio::test]
+async fn cors_supports_production_and_dev_origins_and_rejects_unknown() {
+    let mut cfg = config(1024 * 1024);
+    cfg.allowed_origin = Some("https://fileflow.vercel.app".to_owned());
+    cfg.dev_allowed_origin = Some("http://127.0.0.1:5500".to_owned());
+    let app = http::router(
+        AppState::new(
+            cfg,
+            Arc::new(TaskRegistry::new()),
+            Arc::new(Semaphore::new(1)),
+        )
+        .unwrap(),
+    );
+
+    // 1. Production origin preflight succeeds
+    let prod_opt = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/api/tasks")
+                .header("origin", "https://fileflow.vercel.app")
+                .header("access-control-request-method", "POST")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(prod_opt.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        prod_opt.headers()["access-control-allow-origin"],
+        "https://fileflow.vercel.app"
+    );
+
+    // 2. Separate dev origin preflight succeeds
+    let dev_opt = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/api/files/upload")
+                .header("origin", "http://127.0.0.1:5500")
+                .header("access-control-request-method", "POST")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dev_opt.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        dev_opt.headers()["access-control-allow-origin"],
+        "http://127.0.0.1:5500"
+    );
+
+    // 3. Unknown origin gets no Access-Control-Allow-Origin
+    let evil_res = app
+        .clone()
+        .oneshot(
+            Request::get("/health")
+                .header("origin", "https://evil.example.com")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(evil_res.status(), StatusCode::OK);
+    assert!(evil_res
+        .headers()
+        .get("access-control-allow-origin")
+        .is_none());
+
+    // 4. Actual GET includes Access-Control-Allow-Origin + Vary
+    let ok_res = app
+        .oneshot(
+            Request::get("/health")
+                .header("origin", "https://fileflow.vercel.app")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_res.status(), StatusCode::OK);
+    assert_eq!(
+        ok_res.headers()["access-control-allow-origin"],
+        "https://fileflow.vercel.app"
+    );
+    assert_eq!(ok_res.headers()["vary"], "Origin");
+}

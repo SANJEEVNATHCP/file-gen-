@@ -6,6 +6,18 @@
     return String(url || "").trim().replace(/\/+$/, "");
   }
 
+  function validateOriginUrl(raw) {
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return { ok: false, error: `Invalid backend API protocol "${parsed.protocol}". Use http:// or https://.` };
+      }
+      return { ok: true, base: parsed.origin };
+    } catch {
+      return { ok: false, error: `Invalid backend API URL "${raw}". Expected an http:// or https:// origin.` };
+    }
+  }
+
   function isLocalEnvironment() {
     if (typeof window === "undefined") return true;
     if (window.location.protocol === "file:") return true;
@@ -16,7 +28,11 @@
     if (typeof window !== "undefined" && window.FILEFLOW_API_BASE) {
       const explicit = normalizeBase(window.FILEFLOW_API_BASE);
       if (explicit && !PLACEHOLDER_RE.test(explicit)) {
-        return { base: explicit, configured: true, source: "window" };
+        const checked = validateOriginUrl(explicit);
+        if (!checked.ok) {
+          return { base: "", configured: false, source: "invalid-window", error: checked.error };
+        }
+        return { base: checked.base, configured: true, source: "window" };
       }
     }
 
@@ -24,7 +40,11 @@
       const meta = document.querySelector('meta[name="fileflow-api-base"]');
       const content = normalizeBase(meta ? meta.getAttribute("content") : "");
       if (content && !PLACEHOLDER_RE.test(content)) {
-        return { base: content, configured: true, source: "meta" };
+        const checked = validateOriginUrl(content);
+        if (!checked.ok) {
+          return { base: "", configured: false, source: "invalid-meta", error: checked.error };
+        }
+        return { base: checked.base, configured: true, source: "meta" };
       }
     }
 
