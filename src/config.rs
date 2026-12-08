@@ -1,6 +1,7 @@
 use std::{
     env,
     net::{AddrParseError, SocketAddr},
+    path::PathBuf,
 };
 
 use crate::error::AppError;
@@ -13,10 +14,15 @@ const CORS_ORIGIN_ENV: &str = "FILEWORK_CORS_ALLOWED_ORIGIN";
 const MAX_CONCURRENT_TASKS_ENV: &str = "FILEWORK_MAX_CONCURRENT_TASKS";
 const TASK_TIMEOUT_SECONDS_ENV: &str = "FILEWORK_TASK_TIMEOUT_SECONDS";
 const SPREADSHEET_CONCURRENCY_ENV: &str = "FILEWORK_SPREADSHEET_CONCURRENCY";
+const STORAGE_ROOT_ENV: &str = "FILEWORK_STORAGE_ROOT";
+const ARTIFACT_TTL_SECONDS_ENV: &str = "FILEWORK_ARTIFACT_TTL_SECONDS";
+const CLEANUP_INTERVAL_SECONDS_ENV: &str = "FILEWORK_CLEANUP_INTERVAL_SECONDS";
 
 const DEFAULT_MAX_CONCURRENT_TASKS: usize = 4;
 const DEFAULT_TASK_TIMEOUT_SECONDS: u64 = 300;
 const DEFAULT_SPREADSHEET_CONCURRENCY: usize = 2;
+const DEFAULT_ARTIFACT_TTL_SECONDS: u64 = 1800;
+const DEFAULT_CLEANUP_INTERVAL_SECONDS: u64 = 60;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
@@ -26,6 +32,9 @@ pub struct AppConfig {
     pub max_concurrent_tasks: usize,
     pub task_timeout_seconds: u64,
     pub spreadsheet_concurrency: usize,
+    pub storage_root: Option<PathBuf>,
+    pub artifact_ttl_seconds: u64,
+    pub cleanup_interval_seconds: u64,
 }
 
 impl AppConfig {
@@ -73,6 +82,28 @@ impl AppConfig {
             parse_positive_u64(TASK_TIMEOUT_SECONDS_ENV, DEFAULT_TASK_TIMEOUT_SECONDS)?;
         let spreadsheet_concurrency =
             parse_positive_usize(SPREADSHEET_CONCURRENCY_ENV, DEFAULT_SPREADSHEET_CONCURRENCY)?;
+        let storage_root = match env::var(STORAGE_ROOT_ENV) {
+            Ok(value) => {
+                let trimmed = value.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(PathBuf::from(trimmed))
+                }
+            }
+            Err(env::VarError::NotPresent) => None,
+            Err(error @ env::VarError::NotUnicode(_)) => {
+                return Err(AppError::Configuration {
+                    detail: error.to_string(),
+                });
+            }
+        };
+        let artifact_ttl_seconds =
+            parse_positive_u64(ARTIFACT_TTL_SECONDS_ENV, DEFAULT_ARTIFACT_TTL_SECONDS)?;
+        let cleanup_interval_seconds = parse_positive_u64(
+            CLEANUP_INTERVAL_SECONDS_ENV,
+            DEFAULT_CLEANUP_INTERVAL_SECONDS,
+        )?;
 
         Ok(Self {
             bind_addr,
@@ -81,6 +112,9 @@ impl AppConfig {
             max_concurrent_tasks,
             task_timeout_seconds,
             spreadsheet_concurrency,
+            storage_root,
+            artifact_ttl_seconds,
+            cleanup_interval_seconds,
         })
     }
 }

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use tokio::sync::Semaphore;
 
@@ -32,10 +32,14 @@ impl AppState {
             });
         }
 
+        let files = FileStore::with_root_and_ttl(
+            config.storage_root.clone(),
+            Duration::from_secs(config.artifact_ttl_seconds),
+        )?;
         Ok(Self {
             registry,
             task_concurrency: Arc::new(Semaphore::new(config.max_concurrent_tasks)),
-            files: Arc::new(FileStore::new()?),
+            files: Arc::new(files),
             config: Arc::new(config),
             spreadsheet_concurrency,
             upload_concurrency: Arc::new(Semaphore::new(4)),
@@ -55,6 +59,9 @@ impl AppState {
             max_concurrent_tasks: 4,
             task_timeout_seconds: 300,
             spreadsheet_concurrency: 2,
+            storage_root: None,
+            artifact_ttl_seconds: 1800,
+            cleanup_interval_seconds: 60,
         };
         Self::new(
             config,

@@ -1,4 +1,4 @@
-﻿use std::{
+use std::{
     collections::BTreeMap,
     fs::File,
     io::{BufRead, BufReader},
@@ -925,16 +925,17 @@ fn validate_properties_against_schema(
     }
 
     for spec in &meta.parameters {
+        let backward_compat_pages = meta.task_id == "pdf.rotate_pages"
+            && spec.name == "pages"
+            && input_obj.and_then(|o| o.get("apply_to")).is_none()
+            && input_obj.and_then(|o| o.get("pages")).is_some();
+        let backward_compat_cols = (meta.task_id == "spreadsheet.remove_duplicate_rows"
+            || meta.task_id == "csv.remove_duplicate_rows")
+            && spec.name == "match_columns"
+            && input_obj.and_then(|o| o.get("matching_mode")).is_none()
+            && input_obj.and_then(|o| o.get("match_columns")).is_some();
+
         if let Some(cond) = &spec.visible_when {
-            let backward_compat_pages = meta.task_id == "pdf.rotate_pages"
-                && spec.name == "pages"
-                && input_obj.and_then(|o| o.get("apply_to")).is_none()
-                && input_obj.and_then(|o| o.get("pages")).is_some();
-            let backward_compat_cols = (meta.task_id == "spreadsheet.remove_duplicate_rows"
-                || meta.task_id == "csv.remove_duplicate_rows")
-                && spec.name == "match_columns"
-                && input_obj.and_then(|o| o.get("matching_mode")).is_none()
-                && input_obj.and_then(|o| o.get("match_columns")).is_some();
             let actual = input_obj
                 .and_then(|o| o.get(cond.key))
                 .or_else(|| meta.default_configuration.get(cond.key));
@@ -942,11 +943,33 @@ fn validate_properties_against_schema(
                 continue;
             }
         }
+        if !spec.visible_when_all.is_empty() {
+            let all_match = spec.visible_when_all.iter().all(|cond| {
+                input_obj
+                    .and_then(|o| o.get(cond.key))
+                    .or_else(|| meta.default_configuration.get(cond.key))
+                    == Some(&cond.equals)
+            });
+            if !all_match {
+                continue;
+            }
+        }
+        if !spec.visible_when_any.is_empty() {
+            let any_match = spec.visible_when_any.iter().any(|cond| {
+                input_obj
+                    .and_then(|o| o.get(cond.key))
+                    .or_else(|| meta.default_configuration.get(cond.key))
+                    == Some(&cond.equals)
+            });
+            if !any_match {
+                continue;
+            }
+        }
         if let Some(cond) = &spec.disabled_when {
             let actual = input_obj
                 .and_then(|o| o.get(cond.key))
                 .or_else(|| meta.default_configuration.get(cond.key));
-            if actual == Some(&cond.equals) {
+            if !backward_compat_pages && !backward_compat_cols && actual == Some(&cond.equals) {
                 continue;
             }
         }
@@ -1585,6 +1608,70 @@ async fn build_transformation_preview(
                 .and_then(Result::ok);
         if let Some(pages) = pages_info {
             let total = pages.len();
+            if meta.task_id == "pdf.split" {
+                match crate::engines::pdf::compute_split_page_groups(total, parameters) {
+                    Ok((mode, groups)) => {
+                        let out_doc_count = groups.len();
+                        let resulting_pages: Vec<u32> =
+                            groups.iter().flat_map(|g| g.iter().copied()).collect();
+                        let out_page_count = resulting_pages.len();
+                        let first_pages: Vec<usize> = groups
+                            .iter()
+                            .take(6)
+                            .filter_map(|g| g.first().copied().map(|n| n as usize))
+                            .collect();
+                        let path2 = first.path.clone();
+                        let group_thumbs = tokio::task::spawn_blocking(move || {
+                            first_pages
+                                .into_iter()
+                                .filter_map(|p| {
+                                    crate::engines::pdf::render_pdf_page_png(&path2, p, 240).ok()
+                                })
+                                .map(|b| format!("data:image/png;base64,{}", encode_base64(&b)))
+                                .collect::<Vec<_>>()
+                        })
+                        .await
+                        .unwrap_or_default();
+                        let preview_data_url = group_thumbs.first().cloned();
+                        let est_bytes = if total > 0 && out_page_count > 0 {
+                            Some(
+                                ((first.size_bytes * out_page_count as u64) / total as u64)
+                                    .max(1024),
+                            )
+                        } else {
+                            None
+                        };
+                        return TaskPreviewDto {
+                            summary: format!(
+                                "Split ({mode}): {out_doc_count} output PDF(s) covering {out_page_count} of {total} page(s)."
+                            ),
+                            approximate: true,
+                            supported: true,
+                            exact: true,
+                            preview_data_url,
+                            page_count: Some(total),
+                            resulting_page_count: Some(out_page_count),
+                            resulting_pages,
+                            resulting_page_groups: groups,
+                            output_document_count: Some(out_doc_count),
+                            group_thumbnails: group_thumbs,
+                            estimated_output_bytes: est_bytes,
+                            ..Default::default()
+                        };
+                    }
+                    Err(err) => {
+                        return TaskPreviewDto {
+                            summary: format!("Split preview unavailable: {err}"),
+                            supported: false,
+                            exact: false,
+                            page_count: Some(total),
+                            limitation_reason: Some(err.to_string()),
+                            ..Default::default()
+                        };
+                    }
+                }
+            }
+
             let all_nums: Vec<u32> = (1..=total as u32).collect();
             let resulting_pages: Vec<u32> = match meta.task_id {
                 "pdf.extract_pages" => parameters
@@ -1617,25 +1704,6 @@ async fn build_transformation_preview(
                             .collect()
                     })
                     .unwrap_or(all_nums),
-                "pdf.split" => {
-                    let mode = parameters
-                        .get("mode")
-                        .and_then(Value::as_str)
-                        .unwrap_or("every_page");
-                    if mode == "ranges" {
-                        parameters
-                            .get("pages")
-                            .and_then(Value::as_array)
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(|v| v.as_u64().map(|n| n as u32))
-                                    .collect()
-                            })
-                            .unwrap_or_default()
-                    } else {
-                        all_nums
-                    }
-                }
                 _ => all_nums,
             };
             let first_out_page = resulting_pages.first().copied().unwrap_or(1) as usize;
@@ -1658,7 +1726,7 @@ async fn build_transformation_preview(
                 summary: format!(
                     "Output will contain {out_count} page(s) from {total} total page(s)."
                 ),
-                approximate: meta.task_id == "pdf.split",
+                approximate: false,
                 supported: true,
                 exact: true,
                 preview_data_url: data_url,
@@ -1668,6 +1736,94 @@ async fn build_transformation_preview(
                 estimated_output_bytes: est_bytes,
                 ..Default::default()
             };
+        }
+    }
+
+    if matches!(
+        meta.task_id,
+        "archive.zip_extractor" | "archive.file_renamer"
+    ) {
+        let path = first.path.clone();
+        let params_clone = parameters.clone();
+        let task_id_owned = meta.task_id.to_owned();
+        if let Ok(Ok(dto)) = tokio::task::spawn_blocking(move || -> Result<TaskPreviewDto, String> {
+            let file = File::open(&path).map_err(|e| e.to_string())?;
+            let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+            let selected: Option<std::collections::HashSet<String>> = params_clone
+                .get("selected_entries")
+                .and_then(Value::as_array)
+                .filter(|a| !a.is_empty())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| s.replace('\\', "/").trim_start_matches('/').to_owned())
+                        .collect()
+                });
+            let renames = params_clone.get("renames").and_then(Value::as_object);
+            let mut rows = Vec::new();
+            let mut total_bytes = 0u64;
+            for i in 0..archive.len() {
+                if let Ok(entry) = archive.by_index(i) {
+                    if entry.is_dir() {
+                        continue;
+                    }
+                    if let Ok(name_cow) = entry.name() {
+                        let name = name_cow.into_owned();
+                        if task_id_owned == "archive.zip_extractor" {
+                            if let Some(sel) = &selected {
+                                if !sel.contains(&name) {
+                                    continue;
+                                }
+                            }
+                            total_bytes = total_bytes.saturating_add(entry.size());
+                            if rows.len() < 50 {
+                                rows.push(vec![
+                                    Value::String(name),
+                                    Value::String(format!("{} B", entry.size())),
+                                ]);
+                            }
+                        } else {
+                            let new_name = renames
+                                .and_then(|r| r.get(&name))
+                                .and_then(Value::as_str)
+                                .unwrap_or(&name)
+                                .to_owned();
+                            total_bytes = total_bytes.saturating_add(entry.size());
+                            if rows.len() < 50 {
+                                rows.push(vec![Value::String(name), Value::String(new_name)]);
+                            }
+                        }
+                    }
+                }
+            }
+            let count = rows.len();
+            Ok(TaskPreviewDto {
+                summary: if task_id_owned == "archive.zip_extractor" {
+                    format!("Extraction preview: {count} file(s) selected ({total_bytes} B uncompressed)")
+                } else {
+                    format!("Rename preview: {count} archive file(s) inspected")
+                },
+                approximate: true,
+                supported: true,
+                exact: true,
+                entry_count: Some(count),
+                after_row_count: Some(count),
+                preview_columns: vec![
+                    "Source Entry".to_owned(),
+                    if task_id_owned == "archive.zip_extractor" {
+                        "Uncompressed Size".to_owned()
+                    } else {
+                        "Target Path".to_owned()
+                    },
+                ],
+                preview_rows: rows,
+                estimated_output_bytes: Some(total_bytes),
+                ..Default::default()
+            })
+        })
+        .await
+        {
+            return dto;
         }
     }
 

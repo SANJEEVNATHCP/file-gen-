@@ -1,0 +1,63 @@
+name: FileFlow CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  backend-and-frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Check all Rust targets
+        run: cargo check --all-targets
+
+      - name: Run full Rust unit and integration test suite
+        run: cargo test
+
+      - name: Setup Node.js for frontend syntax checks
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Validate frontend JavaScript syntax
+        run: |
+          node --check design/task.js
+          node --check design/mega-menu.js
+          node --check design/task-catalog.js
+
+      - name: Verify required documentation and deployment config exist
+        run: |
+          test -f .env.example
+          test -f Dockerfile
+          test -f vercel.json
+          test -f docs/CUSTOMISATION_COVERAGE.md
+          test -f docs/CUSTOMISATION_API.md
+          test -f docs/DEPLOYMENT.md

@@ -148,7 +148,9 @@ impl Processor for SpreadsheetProcessor {
                 vec![
                     param("sheet", "string", false, "Worksheet name (defaults to first sheet)", None, &[]),
                     param("matching_mode", "string", false, "Compare all columns or selected columns", Some(json!("all_columns")), &["all_columns", "selected_columns"]),
-                    param("match_columns", "array<string>", false, "Optional columns to compare (used when matching_mode is selected_columns)", None, &[]),
+                    param("match_columns", "array<string>", false, "Optional columns to compare (used when matching_mode is selected_columns)", None, &[])
+                        .with_disabled_when("matching_mode", json!("all_columns"))
+                        .with_disabled_reason("Select 'Match specific columns' to choose comparison columns."),
                     param("keep", "string", false, "Which duplicate row to keep", Some(json!("first")), &["first", "last"]),
                     param("case_sensitive", "boolean", false, "Compare text case-sensitively", Some(json!(true)), &[]),
                     param("trim_before_compare", "boolean", false, "Trim leading/trailing spaces before comparing", Some(json!(false)), &[]),

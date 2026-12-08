@@ -20,6 +20,9 @@ fn config(max_bytes: u64) -> AppConfig {
         max_concurrent_tasks: 2,
         task_timeout_seconds: 10,
         spreadsheet_concurrency: 2,
+        storage_root: None,
+        artifact_ttl_seconds: 1800,
+        cleanup_interval_seconds: 60,
     }
 }
 
@@ -2105,4 +2108,203 @@ async fn customisation_engine_2_0_parity_and_true_transformation_previews() {
     assert_eq!(pdf_prev["data"]["preview"]["supported"], false);
     assert_eq!(pdf_prev["data"]["preview"]["approximate"], true);
     assert!(pdf_prev["data"]["preview"]["limitationReason"].is_string());
+}
+
+#[tokio::test]
+async fn pdf_split_preview_matches_actual_output_for_all_modes() {
+    let app = app_with_registry(5 * 1024 * 1024);
+    let pdf_bytes = build_test_pdf_bytes(5, false);
+    let (_, pdf_up) = send(app.clone(), upload_bytes_request("five.pdf", pdf_bytes)).await;
+    let pdf_id = pdf_up["data"]["file"]["fileId"].as_str().unwrap();
+
+    // 1. every_page -> 5 output documents
+    let (status, every_prev) = send(
+        app.clone(),
+        Request::post("/api/tasks/pdf.split/preview")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({ "inputFileIds": [pdf_id], "properties": { "mode": "every_page" } })
+                    .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(every_prev["data"]["preview"]["outputDocumentCount"], 5);
+    assert_eq!(
+        every_prev["data"]["preview"]["resultingPageGroups"],
+        json!([[1], [2], [3], [4], [5]])
+    );
+
+    // 2. ranges -> [2, 4] -> 2 output documents
+    let (status, range_prev) = send(
+        app.clone(),
+        Request::post("/api/tasks/pdf.split/preview")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({ "inputFileIds": [pdf_id], "properties": { "mode": "ranges", "pages": [2, 4] } })
+                    .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(range_prev["data"]["preview"]["outputDocumentCount"], 2);
+    assert_eq!(
+        range_prev["data"]["preview"]["resultingPageGroups"],
+        json!([[2], [4]])
+    );
+
+    // 3. fixed_count (2 pages per output on 5 pages -> 3 groups: [1,2], [3,4], [5])
+    let (status, fixed_prev) = send(
+        app.clone(),
+        Request::post("/api/tasks/pdf.split/preview")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({ "inputFileIds": [pdf_id], "properties": { "mode": "fixed_count", "pages_per_output": 2 } })
+                    .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fixed_prev["data"]["preview"]["outputDocumentCount"], 3);
+    assert_eq!(
+        fixed_prev["data"]["preview"]["resultingPageGroups"],
+        json!([[1, 2], [3, 4], [5]])
+    );
+    assert!(!fixed_prev["data"]["preview"]["groupThumbnails"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    // Actual /process output count matches preview (3 PDFs)
+    let (status, proc_res) = send(
+        app.clone(),
+        Request::post("/api/tasks/pdf.split/process")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({ "inputFileIds": [pdf_id], "properties": { "mode": "fixed_count", "pages_per_output": 2 } })
+                    .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(proc_res["data"]["outputs"].as_array().unwrap().len(), 3);
+
+    // 4. Out-of-range page in ranges mode -> supported: false
+    let (status, bad_prev) = send(
+        app.clone(),
+        Request::post("/api/tasks/pdf.split/preview")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({ "inputFileIds": [pdf_id], "properties": { "mode": "ranges", "pages": [99] } })
+                    .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bad_prev["data"]["preview"]["supported"], false);
+    assert!(bad_prev["data"]["preview"]["limitationReason"].is_string());
+}
+
+#[tokio::test]
+async fn archive_preview_and_multi_instance_shared_storage_work() {
+    let shared_root = std::env::temp_dir().join(format!(
+        "filework-shared-test-{:032x}",
+        rand::random::<u128>()
+    ));
+    let make_instance = |root: std::path::PathBuf| {
+        let concurrency = std::sync::Arc::new(tokio::sync::Semaphore::new(2));
+        let mut registry = filework_backend::registry::TaskRegistry::new();
+        filework_backend::engines::register_processors_with_spreadsheet_semaphore(
+            &mut registry,
+            5 * 1024 * 1024,
+            std::sync::Arc::clone(&concurrency),
+        )
+        .unwrap();
+        let cfg = filework_backend::config::AppConfig {
+            bind_addr: "127.0.0.1:3000".parse().unwrap(),
+            max_file_size_bytes: 5 * 1024 * 1024,
+            allowed_origin: None,
+            max_concurrent_tasks: 2,
+            task_timeout_seconds: 60,
+            spreadsheet_concurrency: 2,
+            storage_root: Some(root),
+            artifact_ttl_seconds: 1800,
+            cleanup_interval_seconds: 60,
+        };
+        let state =
+            filework_backend::http::AppState::new(cfg, std::sync::Arc::new(registry), concurrency)
+                .unwrap();
+        filework_backend::http::router(state)
+    };
+
+    let instance_a = make_instance(shared_root.clone());
+    let instance_b = make_instance(shared_root.clone());
+
+    // Upload ZIP on instance A
+    let mut zip_buf = Vec::new();
+    {
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(&mut zip_buf));
+        let opts = zip::write::SimpleFileOptions::default();
+        w.start_file("one.txt", opts).unwrap();
+        std::io::Write::write_all(&mut w, b"hello 1").unwrap();
+        w.start_file("two.txt", opts).unwrap();
+        std::io::Write::write_all(&mut w, b"hello 2").unwrap();
+        w.finish().unwrap();
+    }
+    let (status, up) = send(
+        instance_a.clone(),
+        upload_bytes_request("shared.zip", zip_buf),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let file_id = up["data"]["file"]["fileId"].as_str().unwrap();
+
+    // Preview on instance B (different backend instance sharing storage_root)
+    let (status, prev) = send(
+        instance_b.clone(),
+        Request::post("/api/tasks/archive.zip_extractor/preview")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "inputFileIds": [file_id],
+                    "properties": { "selected_entries": ["one.txt"] }
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(prev["data"]["preview"]["supported"], true);
+    assert_eq!(prev["data"]["preview"]["entryCount"], 1);
+
+    // Process on instance B, download result on instance A
+    let (status, proc_res) = send(
+        instance_b,
+        Request::post("/api/tasks/archive.zip_extractor/process")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "inputFileIds": [file_id],
+                    "properties": { "selected_entries": ["one.txt"] }
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let dl_bytes = download_bytes(
+        &instance_a,
+        proc_res["data"]["downloadUrls"][0].as_str().unwrap(),
+    )
+    .await;
+    assert_eq!(dl_bytes, b"hello 1");
+
+    let _ = std::fs::remove_dir_all(&shared_root);
 }

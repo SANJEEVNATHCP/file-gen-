@@ -19,6 +19,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     )?;
     let registered_tasks = registry.len();
     let state = AppState::new(config, Arc::new(registry), spreadsheet_concurrency)?;
+    let _cleanup_handle = state
+        .files
+        .spawn_cleanup_worker(std::time::Duration::from_secs(
+            state.config.cleanup_interval_seconds,
+        ));
     let listener = TcpListener::bind(state.config.bind_addr).await?;
 
     tracing::info!(

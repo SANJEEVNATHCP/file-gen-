@@ -229,8 +229,11 @@
 
   async function probeConfiguration(id) {
     const candidates = [];
+    const metaApiBase = document.querySelector('meta[name="fileflow-api-base"]')?.getAttribute("content")?.trim();
     if (window.FILEFLOW_API_BASE) {
       candidates.push(String(window.FILEFLOW_API_BASE).replace(/\/+$/, ""));
+    } else if (metaApiBase) {
+      candidates.push(metaApiBase.replace(/\/+$/, ""));
     }
     if (window.location.protocol !== "file:") {
       candidates.push("");
@@ -567,12 +570,18 @@
     taskWorkspaceGrid.classList.remove("is-no-options");
     propertiesForm.replaceChildren();
 
-    const basicFields = fields.filter((f) => (f.section || "basic") === "basic");
+    const sectionDefs = [
+      { key: "basic", title: "Basic settings" },
+      { key: "selection", title: "Selection settings" },
+      { key: "formatting", title: "Formatting settings" },
+      { key: "quality", title: "Quality settings" }
+    ];
+    const primaryCount = fields.filter((f) => (f.section || "basic") !== "output").length;
     const advancedFields = fields.filter((f) => f.section === "advanced");
     const outputFields = fields.filter((f) => f.section === "output");
     resetSettingsBtn.hidden = fields.length === 0;
 
-    if (basicFields.length === 0 && advancedFields.length === 0) {
+    if (primaryCount === 0) {
       const emptyNote = document.createElement("p");
       emptyNote.className = "properties-empty-note";
       emptyNote.textContent =
@@ -580,19 +589,21 @@
       propertiesForm.append(emptyNote);
     }
 
-    if (basicFields.length > 0) {
+    sectionDefs.forEach((sec) => {
+      const list = fields.filter((f) => (f.section || "basic") === sec.key);
+      if (list.length === 0) return;
       const group = document.createElement("div");
       group.className = "properties-section-group";
       const heading = document.createElement("h3");
       heading.className = "properties-section-title";
-      heading.textContent = "Basic settings";
+      heading.textContent = sec.title;
       group.append(heading);
-      basicFields.forEach((f) => {
+      list.forEach((f) => {
         const def = f.defaultValue !== undefined ? f.defaultValue : config.defaultConfiguration?.[f.name];
         group.append(createFieldControl(f, def));
       });
       propertiesForm.append(group);
-    }
+    });
 
     if (advancedFields.length > 0) {
       const details = document.createElement("details");
@@ -787,19 +798,37 @@
     fields.forEach((f) => {
       const wrapper = propertiesForm.querySelector(`[data-field-key="${f.name}"]`);
       if (!wrapper) return;
+      let isVisible = true;
       if (f.visibleWhen) {
-        const actual = currentValues[f.visibleWhen.key];
-        wrapper.hidden = String(actual) !== String(f.visibleWhen.equals);
-      } else {
-        wrapper.hidden = false;
+        isVisible = String(currentValues[f.visibleWhen.key]) === String(f.visibleWhen.equals);
       }
+      if (isVisible && Array.isArray(f.visibleWhenAll) && f.visibleWhenAll.length > 0) {
+        isVisible = f.visibleWhenAll.every((c) => String(currentValues[c.key]) === String(c.equals));
+      }
+      if (isVisible && Array.isArray(f.visibleWhenAny) && f.visibleWhenAny.length > 0) {
+        isVisible = f.visibleWhenAny.some((c) => String(currentValues[c.key]) === String(c.equals));
+      }
+      wrapper.hidden = !isVisible;
       const isDisabled = Boolean(
         f.disabledWhen && String(currentValues[f.disabledWhen.key]) === String(f.disabledWhen.equals)
       );
       wrapper.dataset.disabled = isDisabled ? "1" : "0";
+      wrapper.classList.toggle("is-disabled", isDisabled);
       wrapper.querySelectorAll("input, select, textarea, button").forEach((el) => {
         el.disabled = isDisabled;
       });
+      let reasonEl = wrapper.querySelector(".prop-disabled-reason");
+      if (isDisabled && f.disabledReason) {
+        if (!reasonEl) {
+          reasonEl = document.createElement("p");
+          reasonEl.className = "prop-disabled-reason";
+          wrapper.append(reasonEl);
+        }
+        reasonEl.textContent = f.disabledReason;
+        reasonEl.hidden = false;
+      } else if (reasonEl) {
+        reasonEl.hidden = true;
+      }
     });
   }
 
@@ -1093,6 +1122,18 @@
       previewSummaryText.textContent = p.summary || p.limitationReason || "";
       previewTagsEl.replaceChildren();
 
+      if (Array.isArray(p.resultingPageGroups) && p.resultingPageGroups.length > 0) {
+        const summaryTag = document.createElement("span");
+        summaryTag.className = "preview-tag";
+        summaryTag.textContent = `${p.outputDocumentCount || p.resultingPageGroups.length} output document(s)`;
+        previewTagsEl.append(summaryTag);
+        p.resultingPageGroups.slice(0, 6).forEach((grp, idx) => {
+          const tag = document.createElement("span");
+          tag.className = "preview-tag";
+          tag.textContent = `Doc ${idx + 1}: pp. ${grp.join(", ")}`;
+          previewTagsEl.append(tag);
+        });
+      }
       if (p.previewDataUrl) {
         const img = document.createElement("img");
         img.src = p.previewDataUrl;

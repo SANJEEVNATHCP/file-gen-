@@ -253,6 +253,12 @@ pub struct TaskPreviewDto {
     pub resulting_page_count: Option<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub resulting_pages: Vec<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub resulting_page_groups: Vec<Vec<u32>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_document_count: Option<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub group_thumbnails: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]

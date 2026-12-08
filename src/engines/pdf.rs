@@ -301,8 +301,12 @@ impl Processor for PdfProcessor {
                         None,
                         &[],
                     )
-                    .with_section(ParameterSection::Basic)
-                    .with_visible_when("apply_to", json!("custom")),
+                    .with_section(ParameterSection::Selection)
+                    .with_visible_when("apply_to", json!("custom"))
+                    .with_disabled_when("apply_to", json!("all"))
+                    .with_disabled_reason(
+                        "Applies to all pages unless 'Selected pages' is chosen.",
+                    ),
                 ],
                 json!({ "degrees": 90, "apply_to": "all" }),
                 "PDF with rotated pages.",
@@ -569,38 +573,7 @@ fn execute_task(
             let input_path = require_single_input(task, &workspace, &input)?;
             let source = load_pdf(task, &input_path)?;
             let page_count = checked_page_count(task, &source)?;
-            let mode = optional_text(task, &input.parameters, "mode", "every_page")?;
-            let groups: Vec<Vec<u32>> = match mode.as_str() {
-                "every_page" => (1..=page_count as u32).map(|p| vec![p]).collect(),
-                "ranges" => {
-                    let pages = required_page_list(task, &input.parameters, "pages")?;
-                    validate_page_list(task, &pages, page_count, false)?;
-                    pages.into_iter().map(|p| vec![p]).collect()
-                }
-                "fixed_count" => {
-                    let per_file =
-                        optional_integer(task, &input.parameters, "pages_per_output", 1)?;
-                    if per_file < 1 || per_file > page_count as i64 {
-                        return Err(invalid_parameter(
-                            task,
-                            "pages_per_output",
-                            &format!("must be between 1 and {page_count}"),
-                        ));
-                    }
-                    let all_pages: Vec<u32> = (1..=page_count as u32).collect();
-                    all_pages
-                        .chunks(per_file as usize)
-                        .map(|chunk| chunk.to_vec())
-                        .collect()
-                }
-                other => {
-                    return Err(invalid_parameter(
-                        task,
-                        "mode",
-                        &format!("unsupported split mode '{other}'"),
-                    ));
-                }
-            };
+            let (mode, groups) = compute_split_page_groups(page_count, &input.parameters)?;
             let mut files = Vec::with_capacity(groups.len());
             for (idx, group) in groups.into_iter().enumerate() {
                 let mut document = source.clone();
@@ -1575,6 +1548,45 @@ pub(crate) fn render_pdf_to_images(
         },
         other => other,
     })
+}
+
+pub(crate) fn compute_split_page_groups(
+    page_count: usize,
+    parameters: &Value,
+) -> Result<(String, Vec<Vec<u32>>), AppError> {
+    let task = PdfTask::Split;
+    let mode = optional_text(task, parameters, "mode", "every_page")?;
+    let groups: Vec<Vec<u32>> = match mode.as_str() {
+        "every_page" => (1..=page_count as u32).map(|p| vec![p]).collect(),
+        "ranges" => {
+            let pages = required_page_list(task, parameters, "pages")?;
+            validate_page_list(task, &pages, page_count, false)?;
+            pages.into_iter().map(|p| vec![p]).collect()
+        }
+        "fixed_count" => {
+            let per_file = optional_integer(task, parameters, "pages_per_output", 1)?;
+            if per_file < 1 || per_file > page_count as i64 {
+                return Err(invalid_parameter(
+                    task,
+                    "pages_per_output",
+                    &format!("must be between 1 and {page_count}"),
+                ));
+            }
+            let all_pages: Vec<u32> = (1..=page_count as u32).collect();
+            all_pages
+                .chunks(per_file as usize)
+                .map(|chunk| chunk.to_vec())
+                .collect()
+        }
+        other => {
+            return Err(invalid_parameter(
+                task,
+                "mode",
+                &format!("unsupported split mode '{other}'"),
+            ));
+        }
+    };
+    Ok((mode, groups))
 }
 
 pub(crate) fn inspect_pdf_pages(input_path: &Path) -> Result<Vec<(usize, f32, f32)>, AppError> {

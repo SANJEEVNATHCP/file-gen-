@@ -23,8 +23,11 @@ pub struct InputFileSpec {
 #[serde(rename_all = "snake_case")]
 pub enum ParameterSection {
     Basic,
-    Advanced,
+    Selection,
+    Formatting,
+    Quality,
     Output,
+    Advanced,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -101,8 +104,14 @@ pub struct ParameterFieldSpec {
     pub options: Vec<ParameterOption>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub visible_when: Option<ParameterCondition>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub visible_when_all: Vec<ParameterCondition>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub visible_when_any: Vec<ParameterCondition>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disabled_when: Option<ParameterCondition>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disabled_reason: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -169,7 +178,10 @@ pub fn param(
         allowed_values,
         options,
         visible_when,
+        visible_when_all: Vec::new(),
+        visible_when_any: Vec::new(),
         disabled_when: None,
+        disabled_reason: None,
     }
 }
 
@@ -322,20 +334,29 @@ fn infer_ui_type(name: &str, kind: &str, allowed_values: &[&str]) -> &'static st
 
 fn infer_section(name: &str) -> ParameterSection {
     match name {
-        "format" | "output_format" | "to_delimiter" | "line_endings" => ParameterSection::Output,
-        "sheet"
-        | "has_headers"
-        | "pages"
+        "format" | "output_format" | "to_delimiter" | "line_endings" | "separate_files"
+        | "base_name" => ParameterSection::Output,
+        "quality" => ParameterSection::Quality,
+        "pages" | "order" | "page_ranges" | "slide_ranges" | "selected_entries" | "apply_to"
+        | "matching_mode" | "match_columns" | "sheet" | "column" | "columns"
+        | "exclude_first_page" => ParameterSection::Selection,
+        "fit"
         | "background"
-        | "separator"
-        | "base_name"
-        | "strip_metadata"
-        | "exclude_first_page"
-        | "case_sensitive"
-        | "trim_before_compare"
+        | "color"
         | "prefix"
         | "suffix"
-        | "font_size" => ParameterSection::Advanced,
+        | "position"
+        | "font_size"
+        | "case_sensitive"
+        | "trim_before_compare"
+        | "trim_whitespace"
+        | "collapse_spaces"
+        | "trim_lines"
+        | "remove_blank_lines"
+        | "text_case"
+        | "location"
+        | "separator" => ParameterSection::Formatting,
+        "has_headers" => ParameterSection::Advanced,
         _ => ParameterSection::Basic,
     }
 }
@@ -449,6 +470,21 @@ impl ParameterFieldSpec {
         self
     }
 
+    pub fn with_disabled_reason(mut self, reason: &'static str) -> Self {
+        self.disabled_reason = Some(reason);
+        self
+    }
+
+    pub fn with_visible_when_all(mut self, conditions: Vec<ParameterCondition>) -> Self {
+        self.visible_when_all = conditions;
+        self
+    }
+
+    pub fn with_visible_when_any(mut self, conditions: Vec<ParameterCondition>) -> Self {
+        self.visible_when_any = conditions;
+        self
+    }
+
     pub fn with_section(mut self, section: ParameterSection) -> Self {
         self.section = section;
         self.advanced = matches!(section, ParameterSection::Advanced);
@@ -559,16 +595,20 @@ impl ProcessorMetadata {
             };
         }
         if id.starts_with("archive.") {
+            let can_preview_entries =
+                matches!(id, "archive.zip_extractor" | "archive.file_renamer");
             return PreviewCapabilities {
                 inspectable: id != "archive.zip_creator",
-                selection_preview: id == "archive.zip_extractor" || id == "archive.file_renamer",
+                selection_preview: can_preview_entries,
                 live_visual_preview: id != "archive.zip_creator",
-                transformation_preview: false,
+                transformation_preview: can_preview_entries,
                 approximate_preview: true,
-                output_preview: false,
-                preview_limitations: Some(
-                    "Archive entry tree and sizes are inspectable before processing; compressed archive bytes are built during processing.",
-                ),
+                output_preview: can_preview_entries,
+                preview_limitations: Some(if can_preview_entries {
+                    "Preview lists exact archive entries or rename targets; compressed archive output is built during processing."
+                } else {
+                    "Archive entry tree and sizes are inspectable before processing; compressed archive bytes are built during processing."
+                }),
             };
         }
         PreviewCapabilities {

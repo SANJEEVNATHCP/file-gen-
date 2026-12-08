@@ -198,7 +198,9 @@ impl Processor for CsvProcessor {
                             "Optional columns to compare (used when matching_mode is selected_columns)",
                             None,
                             &[],
-                        ),
+                        )
+                        .with_disabled_when("matching_mode", json!("all_columns"))
+                        .with_disabled_reason("Select 'Match specific columns' to choose comparison columns."),
                         param(
                             "keep",
                             "string",
