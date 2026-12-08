@@ -124,9 +124,16 @@ impl Processor for ArchiveProcessor {
             ),
             ArchiveTask::ZipExtractor => (
                 "Extract ZIP",
-                "Safely extract files from a ZIP archive with path-traversal and size checks.",
+                "Safely extract all or selected files from a ZIP archive with path-traversal and size checks.",
                 1,
-                vec![],
+                vec![param(
+                    "selected_entries",
+                    "array<string>",
+                    false,
+                    "Optional list of archive entry paths to extract (defaults to all entries)",
+                    None,
+                    &[],
+                )],
                 "Extracted files from the ZIP archive.",
             ),
             ArchiveTask::ContentListing => (
@@ -167,6 +174,7 @@ impl Processor for ArchiveProcessor {
             supported_output_formats: self.supported_output_formats(),
             output_description,
             supports_multiple_inputs: max_files > 1,
+            preview_capable: true,
             workflow_compatible: true,
         }
     }
@@ -251,9 +259,14 @@ fn execute_task(
         require_zip(&paths[0])?;
         let inspection = inspect_archive(task_id, &paths[0])?;
         match task {
-            ArchiveTask::ZipExtractor => {
-                extract_zip(task_id, &workspace, context, &paths[0], inspection)
-            }
+            ArchiveTask::ZipExtractor => extract_zip(
+                task_id,
+                &workspace,
+                context,
+                &paths[0],
+                &input.parameters,
+                inspection,
+            ),
             ArchiveTask::ContentListing => list_archive(task_id, &workspace, context, inspection),
             ArchiveTask::FileRenamer => rename_archive(
                 task_id,
@@ -359,8 +372,31 @@ fn extract_zip(
     workspace: &Path,
     context: &ProcessingContext,
     archive_path: &Path,
+    parameters: &Value,
     inspection: ArchiveInspection,
 ) -> Result<ProcessOutput, AppError> {
+    let selected_set: Option<std::collections::HashSet<String>> = match parameters
+        .get("selected_entries")
+    {
+        Some(raw) => {
+            let arr = raw.as_array().ok_or_else(|| {
+                invalid_parameter(task_id, "selected_entries", "must be an array")
+            })?;
+            if arr.is_empty() {
+                None
+            } else {
+                let mut set = std::collections::HashSet::with_capacity(arr.len());
+                for item in arr {
+                    let s = item.as_str().ok_or_else(|| {
+                        invalid_parameter(task_id, "selected_entries", "entries must be strings")
+                    })?;
+                    set.insert(s.replace('\\', "/").trim_start_matches('/').to_owned());
+                }
+                Some(set)
+            }
+        }
+        None => None,
+    };
     if inspection.expanded_bytes > MAX_ARCHIVE_OUTPUT_BYTES {
         return Err(AppError::FileTooLarge {
             size_bytes: inspection.expanded_bytes,
@@ -401,6 +437,18 @@ fn extract_zip(
         let mut outputs = Vec::with_capacity(file_count);
         let mut expanded_bytes = 0u64;
         for entry_info in &inspection.entries {
+            if let Some(filter) = &selected_set {
+                if entry_info.is_dir {
+                    continue;
+                }
+                let rel = entry_info
+                    .relative_path
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if !filter.contains(&rel) {
+                    continue;
+                }
+            }
             let target = output_root.join(&entry_info.relative_path);
             if entry_info.is_dir {
                 fs::create_dir_all(&target).map_err(|error| processing_error(task_id, error))?;

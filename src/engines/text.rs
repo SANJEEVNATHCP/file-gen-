@@ -142,18 +142,49 @@ impl Processor for TextProcessor {
             ),
             TextTask::FormatConverter => (
                 "Convert Text Format",
-                "Convert a UTF-8 text file to escaped HTML, Markdown, or normalized plain text.",
+                "Convert and normalize a UTF-8 text file to HTML, Markdown, or normalized plain text.",
                 1,
                 1,
-                vec![param(
-                    "output_format",
-                    "string",
-                    true,
-                    "Target text format",
-                    Some(json!("html")),
-                    &["html", "md", "txt"],
-                )],
-                json!({ "output_format": "html" }),
+                vec![
+                    param(
+                        "output_format",
+                        "string",
+                        true,
+                        "Target text format",
+                        Some(json!("html")),
+                        &["html", "md", "txt"],
+                    ),
+                    param(
+                        "trim_lines",
+                        "boolean",
+                        false,
+                        "Trim trailing whitespace from each line",
+                        Some(json!(false)),
+                        &[],
+                    ),
+                    param(
+                        "remove_blank_lines",
+                        "boolean",
+                        false,
+                        "Remove empty/whitespace-only lines",
+                        Some(json!(false)),
+                        &[],
+                    ),
+                    param(
+                        "line_endings",
+                        "string",
+                        false,
+                        "Normalize line endings",
+                        Some(json!("preserve")),
+                        &["preserve", "lf", "crlf"],
+                    ),
+                ],
+                json!({
+                    "output_format": "html",
+                    "trim_lines": false,
+                    "remove_blank_lines": false,
+                    "line_endings": "preserve"
+                }),
                 "Converted UTF-8 file in HTML, Markdown, or TXT format.",
             ),
         };
@@ -173,6 +204,7 @@ impl Processor for TextProcessor {
             supported_output_formats: self.supported_output_formats(),
             output_description,
             supports_multiple_inputs: max_files > 1,
+            preview_capable: true,
             workflow_compatible: true,
         }
     }
@@ -483,7 +515,30 @@ fn convert_text_file(
         });
     }
     validate_text_bytes(&bytes)?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| AppError::InvalidTextFile)?;
+    let raw_text = std::str::from_utf8(&bytes).map_err(|_| AppError::InvalidTextFile)?;
+    let trim_lines = parameters
+        .get("trim_lines")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let remove_blank_lines = parameters
+        .get("remove_blank_lines")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let line_endings = parameters
+        .get("line_endings")
+        .and_then(Value::as_str)
+        .unwrap_or("preserve");
+    if !matches!(line_endings, "preserve" | "lf" | "crlf") {
+        return Err(invalid_parameter(
+            task_id,
+            "line_endings",
+            "must be preserve, lf, or crlf",
+        ));
+    }
+
+    let normalized_text =
+        normalize_text_content(raw_text, trim_lines, remove_blank_lines, line_endings);
+    let text = normalized_text.as_str();
     let (extension, content_type, output) = match output_format {
         "html" => ("html", HTML_CONTENT_TYPE, text_to_html(task_id, text)?),
         "md" | "markdown" => (
@@ -491,11 +546,12 @@ fn convert_text_file(
             MARKDOWN_CONTENT_TYPE,
             text_to_markdown(task_id, text)?,
         ),
+        "txt" | "text" => ("txt", "text/plain; charset=utf-8", normalized_text),
         _ => {
             return Err(invalid_parameter(
                 task_id,
                 "output_format",
-                "supported formats are html and markdown",
+                "supported formats are html, md, and txt",
             ))
         }
     };
@@ -509,6 +565,43 @@ fn convert_text_file(
         }
     };
     Ok(ProcessOutput { files: vec![file] })
+}
+
+fn normalize_text_content(
+    input: &str,
+    trim_lines: bool,
+    remove_blank_lines: bool,
+    line_endings: &str,
+) -> String {
+    if !trim_lines && !remove_blank_lines && line_endings == "preserve" {
+        return input.to_owned();
+    }
+    let sep = match line_endings {
+        "crlf" => "\r\n",
+        "lf" => "\n",
+        _ => {
+            if input.contains("\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            }
+        }
+    };
+    let mut lines: Vec<String> = input
+        .split('\n')
+        .map(|line| {
+            let clean = line.strip_suffix('\r').unwrap_or(line);
+            if trim_lines {
+                clean.trim_end().to_owned()
+            } else {
+                clean.to_owned()
+            }
+        })
+        .collect();
+    if remove_blank_lines {
+        lines.retain(|line| !line.trim().is_empty());
+    }
+    lines.join(sep)
 }
 
 fn text_to_html(task_id: &str, text: &str) -> Result<String, AppError> {

@@ -172,29 +172,15 @@ fn evaluate_call(
             conditions,
             when_true,
             when_false,
-        } => {
-            let mask = condition_mask(table, first_data_row, conditions, has_headers)?;
-            let when_true = evaluate(when_true, table, first_data_row, has_headers, policy)?;
-            let when_false = evaluate(when_false, table, first_data_row, has_headers, policy)?;
-            let row_count = mask.len();
-            let when_true = into_rows(when_true, row_count);
-            let when_false = into_rows(when_false, row_count);
-            Ok(FormulaResult::Rows(
-                mask.into_iter()
-                    .zip(when_true)
-                    .zip(when_false)
-                    .map(
-                        |((matches, when_true), when_false)| {
-                            if matches {
-                                when_true
-                            } else {
-                                when_false
-                            }
-                        },
-                    )
-                    .collect(),
-            ))
-        }
+        } => evaluate_if(
+            conditions,
+            when_true,
+            when_false,
+            table,
+            first_data_row,
+            has_headers,
+            policy,
+        ),
         FormulaCall::Round { value, digits } => {
             if *digits > 15 {
                 return Err(formula_error(
@@ -226,6 +212,127 @@ fn evaluate_call(
                 Ok(FormulaValue::Number(number.abs()))
             },
         ),
+    }
+}
+
+fn evaluate_if(
+    conditions: &ConditionExpr,
+    when_true: &FormulaExpr,
+    when_false: &FormulaExpr,
+    table: &Table,
+    first_data_row: usize,
+    has_headers: bool,
+    policy: NumericPolicy,
+) -> Result<FormulaResult, AppError> {
+    let mask = condition_mask(table, first_data_row, conditions, has_headers)?;
+    let mut values = Vec::with_capacity(mask.len());
+    for (row, matches) in mask.into_iter().enumerate() {
+        let branch = if matches { when_true } else { when_false };
+        values.push(evaluate_at(
+            branch,
+            row,
+            table,
+            first_data_row,
+            has_headers,
+            policy,
+        )?);
+    }
+    Ok(FormulaResult::Rows(values))
+}
+
+fn evaluate_at(
+    expression: &FormulaExpr,
+    row: usize,
+    table: &Table,
+    first_data_row: usize,
+    has_headers: bool,
+    policy: NumericPolicy,
+) -> Result<FormulaValue, AppError> {
+    match expression {
+        FormulaExpr::Number(value) if value.is_finite() => Ok(FormulaValue::Number(*value)),
+        FormulaExpr::Number(_) => Err(formula_error("formula", "numeric literal must be finite")),
+        FormulaExpr::Text(value) => Ok(FormulaValue::Text(value.clone())),
+        FormulaExpr::Boolean(value) => Ok(FormulaValue::Boolean(*value)),
+        FormulaExpr::Column(column) => {
+            let column = resolve_column("spreadsheet.calculator", table, column, has_headers)?;
+            let row = first_data_row
+                .checked_add(row)
+                .filter(|row| *row < table.rows.len())
+                .ok_or_else(|| formula_error("formula.column", "column row is out of range"))?;
+            from_cell(&table.rows[row][column])
+        }
+        FormulaExpr::Cell { column, data_row } => {
+            let column = resolve_column("spreadsheet.calculator", table, column, has_headers)?;
+            let row = data_row
+                .checked_sub(1)
+                .and_then(|row| first_data_row.checked_add(row))
+                .filter(|row| *row < table.rows.len())
+                .ok_or_else(|| formula_error("formula.cell", "cell row is out of range"))?;
+            from_cell(&table.rows[row][column])
+        }
+        FormulaExpr::Call(FormulaCall::If {
+            conditions,
+            when_true,
+            when_false,
+        }) => {
+            let result = evaluate_if(
+                conditions,
+                when_true,
+                when_false,
+                table,
+                first_data_row,
+                has_headers,
+                policy,
+            )?;
+            scalar_at(result, row, table.rows.len().saturating_sub(first_data_row))
+        }
+        FormulaExpr::Call(call) => match call {
+            FormulaCall::Round { value, digits } => {
+                if *digits > 15 {
+                    return Err(formula_error(
+                        "digits",
+                        "rounding precision must be 0 through 15",
+                    ));
+                }
+                let value = evaluate_at(value, row, table, first_data_row, has_headers, policy)?;
+                let Some(number) = formula_number(value)? else {
+                    return Ok(FormulaValue::Empty);
+                };
+                let factor = 10_f64.powi(i32::from(*digits));
+                let rounded = (number * factor).round() / factor;
+                if !rounded.is_finite() {
+                    return Err(formula_error("formula", "ROUND result is not finite"));
+                }
+                Ok(FormulaValue::Number(rounded))
+            }
+            FormulaCall::Abs(value) => {
+                let value = evaluate_at(value, row, table, first_data_row, has_headers, policy)?;
+                let Some(number) = formula_number(value)? else {
+                    return Ok(FormulaValue::Empty);
+                };
+                Ok(FormulaValue::Number(number.abs()))
+            }
+            _ => {
+                let result = evaluate_call(call, table, first_data_row, has_headers, policy)?;
+                scalar_at(result, row, table.rows.len().saturating_sub(first_data_row))
+            }
+        },
+    }
+}
+
+fn scalar_at(
+    result: FormulaResult,
+    row: usize,
+    row_count: usize,
+) -> Result<FormulaValue, AppError> {
+    match result {
+        FormulaResult::Scalar(value) => Ok(value),
+        FormulaResult::Rows(values) => values.into_iter().nth(row).ok_or_else(|| {
+            formula_error(
+                "formula",
+                &format!("row {row} is outside the result range of {row_count} rows"),
+            )
+        }),
     }
 }
 
@@ -383,6 +490,34 @@ mod tests {
         assert_eq!(
             result,
             FormulaResult::Rows(vec![FormulaValue::Number(1.23), FormulaValue::Number(0.0)])
+        );
+    }
+
+    #[test]
+    fn if_does_not_evaluate_the_unselected_branch() {
+        let table = Table::new(
+            "test",
+            vec![
+                vec![CellValue::from_text("Type"), CellValue::from_text("Amount")],
+                vec![CellValue::from_text("A"), CellValue::Number(5.0)],
+                vec![CellValue::from_text("A"), CellValue::Number(7.0)],
+            ],
+        )
+        .expect("formula table should be valid");
+        let expression = FormulaExpr::Call(FormulaCall::If {
+            conditions: type_a(),
+            when_true: Box::new(FormulaExpr::Column(ColumnSelector::Index(2))),
+            when_false: Box::new(FormulaExpr::Cell {
+                column: ColumnSelector::Index(2),
+                data_row: 99,
+            }),
+        });
+
+        let result = evaluate_formula(&expression, &table, 1, true, NumericPolicy::default())
+            .expect("unselected branch should not be evaluated");
+        assert_eq!(
+            result,
+            FormulaResult::Rows(vec![FormulaValue::Number(5.0), FormulaValue::Number(7.0)])
         );
     }
 

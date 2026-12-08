@@ -1160,7 +1160,7 @@ async fn executes_all_sixty_registered_tasks_via_http_api() {
         (
             "image.flip",
             vec![("file", "a.png", png_bytes.as_slice())],
-            Some(r#"{"direction":"horizontal"}"#),
+            Some(r#"{"axis":"horizontal"}"#),
             b"\x89PNG".as_slice(),
         ),
         (
@@ -1507,4 +1507,368 @@ async fn executes_all_sixty_registered_tasks_via_http_api() {
     verified_count += 1;
 
     assert_eq!(verified_count, 60);
+}
+
+#[tokio::test]
+async fn configuration_validate_preview_and_process_endpoints_work_end_to_end() {
+    let app = app_with_registry(2 * 1024 * 1024);
+
+    // 1. Unknown task configuration -> 404
+    let (status, _) = send(
+        app.clone(),
+        Request::get("/api/tasks/does.not_exist/configuration")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // 2. Valid configuration returns rich schema, conditional visibility, and price
+    let (status, cfg_body) = send(
+        app.clone(),
+        Request::get("/api/tasks/image.convert_format/configuration")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cfg_body["data"]["taskId"], "image.convert_format");
+    assert_eq!(cfg_body["data"]["priceInr"], 10);
+    let props = cfg_body["data"]["properties"].as_array().unwrap();
+    let bg_prop = props.iter().find(|p| p["name"] == "background").unwrap();
+    assert_eq!(bg_prop["visibleWhen"]["key"], "format");
+    assert_eq!(bg_prop["visibleWhen"]["equals"], "jpg");
+
+    // 3. Upload PNG via /api/files/upload
+    let mut png_bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        6,
+        4,
+        image::Rgba([20, 100, 200, 255]),
+    ))
+    .write_to(
+        &mut std::io::Cursor::new(&mut png_bytes),
+        image::ImageFormat::Png,
+    )
+    .unwrap();
+
+    let (status, upload_body) =
+        send(app.clone(), upload_bytes_request("sample.png", png_bytes)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let file_id = upload_body["data"]["file"]["fileId"].as_str().unwrap();
+
+    // 4. Validate invalid properties -> valid: false + fieldErrors
+    let (status, val_err) = send(
+        app.clone(),
+        Request::post("/api/tasks/image.convert_format/validate")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "inputFileIds": [file_id],
+                    "properties": { "format": "bmp" }
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val_err["data"]["valid"], false);
+    assert!(val_err["data"]["fieldErrors"]["format"].is_string());
+
+    // 5. Validate valid properties -> valid: true + non-destructive image preview
+    let (status, val_ok) = send(
+        app.clone(),
+        Request::post("/api/tasks/image.convert_format/validate")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "inputFileIds": [file_id],
+                    "properties": { "format": "webp" }
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val_ok["data"]["valid"], true);
+    assert_eq!(val_ok["data"]["preview"]["width"], 6);
+    assert_eq!(val_ok["data"]["preview"]["height"], 4);
+
+    // 6. Process via POST /api/tasks/{id}/process with custom output filename
+    let (status, proc_body) = send(
+        app.clone(),
+        Request::post("/api/tasks/image.convert_format/process")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "inputFileIds": [file_id],
+                    "properties": { "format": "webp" },
+                    "output": { "filename": "custom-output" }
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "process failed: {proc_body}");
+    assert_eq!(
+        proc_body["data"]["outputs"][0]["filename"],
+        "custom-output.webp"
+    );
+    let out_bytes =
+        download_bytes(&app, proc_body["data"]["downloadUrls"][0].as_str().unwrap()).await;
+    assert!(out_bytes.starts_with(b"RIFF"));
+}
+
+#[tokio::test]
+async fn inspect_and_preview_endpoints_cover_pdf_image_csv_zip_and_text() {
+    let app = app_with_registry(5 * 1024 * 1024);
+
+    // 1. CSV inspection
+    let csv_id = upload(&app, "people.csv", "name,city\nAlice,Delhi\nBob,Mumbai\n").await;
+    let (status, csv_inspect) = send(
+        app.clone(),
+        Request::get(format!("/api/files/{csv_id}/inspect"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(csv_inspect["data"]["kind"], "csv");
+    assert_eq!(csv_inspect["data"]["totalRows"], 2);
+    assert_eq!(csv_inspect["data"]["columns"], json!(["name", "city"]));
+
+    // 2. Text inspection
+    let txt_id = upload(&app, "notes.txt", "line one\nline two\nline three\n").await;
+    let (status, txt_inspect) = send(
+        app.clone(),
+        Request::get(format!("/api/files/{txt_id}/inspect"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(txt_inspect["data"]["kind"], "text");
+    assert_eq!(txt_inspect["data"]["lineCount"], 3);
+    assert_eq!(txt_inspect["data"]["lines"][0]["text"], "line one");
+
+    // 3. ZIP inspection
+    let mut zip_buf = Vec::new();
+    {
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(&mut zip_buf));
+        let opts = zip::write::SimpleFileOptions::default();
+        w.start_file("a.txt", opts).unwrap();
+        std::io::Write::write_all(&mut w, b"hello a").unwrap();
+        w.start_file("b.txt", opts).unwrap();
+        std::io::Write::write_all(&mut w, b"hello b").unwrap();
+        w.finish().unwrap();
+    }
+    let (_, zip_up) = send(app.clone(), upload_bytes_request("bundle.zip", zip_buf)).await;
+    let zip_id = zip_up["data"]["file"]["fileId"].as_str().unwrap();
+    let (status, zip_inspect) = send(
+        app.clone(),
+        Request::get(format!("/api/files/{zip_id}/inspect"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(zip_inspect["data"]["kind"], "archive");
+    assert_eq!(zip_inspect["data"]["entryCount"], 2);
+
+    // 4. PDF inspection + PNG page thumbnail + /preview endpoint
+    let pdf_bytes = build_test_pdf_bytes(2, false);
+    let (_, pdf_up) = send(app.clone(), upload_bytes_request("doc.pdf", pdf_bytes)).await;
+    let pdf_id = pdf_up["data"]["file"]["fileId"].as_str().unwrap();
+    let (status, pdf_inspect) = send(
+        app.clone(),
+        Request::get(format!("/api/files/{pdf_id}/inspect"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(pdf_inspect["data"]["kind"], "pdf");
+    assert_eq!(pdf_inspect["data"]["pageCount"], 2);
+    let thumb_url = pdf_inspect["data"]["pages"][0]["thumbnailUrl"]
+        .as_str()
+        .unwrap();
+    let thumb_bytes = download_bytes(&app, thumb_url).await;
+    assert!(thumb_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    let (status, preview_res) = send(
+        app.clone(),
+        Request::post("/api/tasks/pdf.split/preview")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "inputFileIds": [pdf_id],
+                    "properties": { "mode": "every_page" }
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(preview_res["data"]["valid"], true);
+    assert_eq!(preview_res["data"]["preview"]["pageCount"], 2);
+}
+
+#[tokio::test]
+async fn extended_customisation_properties_modify_real_outputs() {
+    let app = app_with_registry(5 * 1024 * 1024);
+
+    // 1. CSV dedup with match_columns + keep: "last" + case_sensitive: false + trim_before_compare: true
+    let csv_id = upload(
+        &app,
+        "dup.csv",
+        "email,role\n alice@example.com ,User\nALICE@example.com,Admin\nbob@example.com,User\n",
+    )
+    .await;
+    let (status, dedup_res) = send(
+        app.clone(),
+        Request::post("/api/tasks/csv.remove_duplicate_rows/process")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "inputFileIds": [csv_id],
+                    "properties": {
+                        "match_columns": ["email"],
+                        "keep": "last",
+                        "case_sensitive": false,
+                        "trim_before_compare": true,
+                        "has_headers": true
+                    }
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "dedup failed: {dedup_res}");
+    let out_csv = String::from_utf8(
+        download_bytes(&app, dedup_res["data"]["downloadUrls"][0].as_str().unwrap()).await,
+    )
+    .unwrap();
+    assert!(out_csv.contains("ALICE@example.com,Admin"));
+    assert!(!out_csv.contains("User\nALICE"));
+    assert!(out_csv.contains("bob@example.com,User"));
+
+    // 2. Text normalization -> txt output with trim_lines & remove_blank_lines
+    let txt_id = upload(&app, "messy.txt", "alpha   \r\n\r\nbeta  \r\n").await;
+    let (status, txt_res) = send(
+        app.clone(),
+        Request::post("/api/tasks/text.format_converter/process")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "inputFileIds": [txt_id],
+                    "properties": {
+                        "output_format": "txt",
+                        "trim_lines": true,
+                        "remove_blank_lines": true,
+                        "line_endings": "lf"
+                    }
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "text failed: {txt_res}");
+    let out_txt = String::from_utf8(
+        download_bytes(&app, txt_res["data"]["downloadUrls"][0].as_str().unwrap()).await,
+    )
+    .unwrap();
+    assert_eq!(out_txt, "alpha\nbeta");
+
+    // 3. Archive selective extraction
+    let mut zip_buf = Vec::new();
+    {
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(&mut zip_buf));
+        let opts = zip::write::SimpleFileOptions::default();
+        w.start_file("keep.txt", opts).unwrap();
+        std::io::Write::write_all(&mut w, b"keep").unwrap();
+        w.start_file("skip.txt", opts).unwrap();
+        std::io::Write::write_all(&mut w, b"skip").unwrap();
+        w.finish().unwrap();
+    }
+    let (_, zip_up) = send(app.clone(), upload_bytes_request("sel.zip", zip_buf)).await;
+    let zip_id = zip_up["data"]["file"]["fileId"].as_str().unwrap();
+    let (status, ext_res) = send(
+        app.clone(),
+        Request::post("/api/tasks/archive.zip_extractor/process")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "inputFileIds": [zip_id],
+                    "properties": { "selected_entries": ["keep.txt"] }
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "extract failed: {ext_res}");
+    assert_eq!(ext_res["data"]["outputs"].as_array().unwrap().len(), 1);
+    assert_eq!(ext_res["data"]["outputs"][0]["filename"], "keep.txt");
+}
+
+#[tokio::test]
+async fn workflow_chaining_and_batch_processing_succeed() {
+    let app = app_with_registry(5 * 1024 * 1024);
+
+    // 1. Chain: pdf.rotate_pages -> pdf.add_page_numbers
+    let pdf_bytes = build_test_pdf_bytes(2, false);
+    let (_, pdf_up) = send(app.clone(), upload_bytes_request("chain.pdf", pdf_bytes)).await;
+    let pdf_id = pdf_up["data"]["file"]["fileId"].as_str().unwrap();
+
+    let (status, wf_res) = send(
+        app.clone(),
+        Request::post("/api/workflows/execute")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "inputFileIds": [pdf_id],
+                    "steps": [
+                        { "taskId": "pdf.rotate_pages", "properties": { "degrees": 90, "apply_to": "odd" } },
+                        { "taskId": "pdf.add_page_numbers", "properties": { "start": 10, "prefix": "P", "exclude_first_page": true } }
+                    ]
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "workflow failed: {wf_res}");
+    let out_pdf = download_bytes(&app, wf_res["data"]["downloadUrls"][0].as_str().unwrap()).await;
+    assert!(out_pdf.starts_with(b"%PDF-"));
+
+    // 2. Batch: 2 CSV files with sharedProperties + bundleZip: true
+    let c1 = upload(&app, "b1.csv", "col\n  one  \n").await;
+    let c2 = upload(&app, "b2.csv", "col\n  two  \n").await;
+    let (status, batch_res) = send(
+        app.clone(),
+        Request::post("/api/tasks/csv.cleaner/batch")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "items": [ { "fileId": c1 }, { "fileId": c2 } ],
+                    "sharedProperties": { "text_case": "upper", "has_headers": true },
+                    "bundleZip": true
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "batch failed: {batch_res}");
+    assert_eq!(batch_res["data"]["succeededCount"], 2);
+    assert_eq!(batch_res["data"]["failedCount"], 0);
+    let bundle_url = batch_res["data"]["bundleDownloadUrl"].as_str().unwrap();
+    let zip_bytes = download_bytes(&app, bundle_url).await;
+    assert!(zip_bytes.starts_with(b"PK"));
 }

@@ -123,19 +123,42 @@ impl Processor for SpreadsheetProcessor {
         let (display_name, description, parameters, default_configuration, output_description) = match self.task {
             SpreadsheetTask::Cleaner => (
                 "Clean Spreadsheet",
-                "Trim whitespace and normalize empty cells across all worksheets.",
-                vec![param("has_headers", "boolean", false, "Treat first row as headers", Some(json!(true)), &[])],
-                json!({ "has_headers": true }),
+                "Trim whitespace, collapse spaces, normalize text case, and remove blank rows/columns.",
+                vec![
+                    param("trim_whitespace", "boolean", false, "Trim leading and trailing spaces from cells", Some(json!(true)), &[]),
+                    param("collapse_spaces", "boolean", false, "Collapse repeated internal spaces into one space", Some(json!(false)), &[]),
+                    param("remove_blank_rows", "boolean", false, "Remove rows where all cells are empty", Some(json!(true)), &[]),
+                    param("remove_blank_columns", "boolean", false, "Remove columns where all cells are empty", Some(json!(false)), &[]),
+                    param("text_case", "string", false, "Optional text case normalization (headers preserved)", Some(json!("none")), &["none", "upper", "lower", "title"]),
+                    param("has_headers", "boolean", false, "Treat first row as headers", Some(json!(true)), &[]),
+                ],
+                json!({
+                    "trim_whitespace": true,
+                    "collapse_spaces": false,
+                    "remove_blank_rows": true,
+                    "remove_blank_columns": false,
+                    "text_case": "none",
+                    "has_headers": true
+                }),
                 "Cleaned XLSX workbook.",
             ),
             SpreadsheetTask::RemoveDuplicateRows => (
                 "Remove Duplicate Rows",
-                "Remove duplicate rows from the selected worksheet while keeping the first occurrence.",
+                "Remove duplicate rows from the selected worksheet using all or specific comparison columns.",
                 vec![
                     param("sheet", "string", false, "Worksheet name (defaults to first sheet)", None, &[]),
+                    param("match_columns", "array<string>", false, "Optional columns to compare (defaults to all columns)", None, &[]),
+                    param("keep", "string", false, "Which duplicate row to keep", Some(json!("first")), &["first", "last"]),
+                    param("case_sensitive", "boolean", false, "Compare text case-sensitively", Some(json!(true)), &[]),
+                    param("trim_before_compare", "boolean", false, "Trim leading/trailing spaces before comparing", Some(json!(false)), &[]),
                     param("has_headers", "boolean", false, "Preserve first row as header", Some(json!(true)), &[]),
                 ],
-                json!({ "has_headers": true }),
+                json!({
+                    "keep": "first",
+                    "case_sensitive": true,
+                    "trim_before_compare": false,
+                    "has_headers": true
+                }),
                 "XLSX workbook with duplicate rows removed.",
             ),
             SpreadsheetTask::SplitColumn => (
@@ -232,6 +255,7 @@ impl Processor for SpreadsheetProcessor {
             supported_output_formats: self.supported_output_formats(),
             output_description,
             supports_multiple_inputs: false,
+            preview_capable: true,
             workflow_compatible: true,
         }
     }
@@ -293,13 +317,51 @@ fn execute_task(
 
     match task {
         SpreadsheetTask::Cleaner => {
+            let trim_whitespace =
+                optional_bool(task_id, &input.parameters, "trim_whitespace", true)?;
+            let collapse_spaces =
+                optional_bool(task_id, &input.parameters, "collapse_spaces", false)?;
+            let remove_blank_rows =
+                optional_bool(task_id, &input.parameters, "remove_blank_rows", true)?;
+            let remove_blank_columns =
+                optional_bool(task_id, &input.parameters, "remove_blank_columns", false)?;
+            let text_case = optional_string(task_id, &input.parameters, "text_case", "none")?;
+            if !matches!(text_case.as_str(), "none" | "upper" | "lower" | "title") {
+                return Err(invalid_parameter(
+                    task_id,
+                    "text_case",
+                    "must be none, upper, lower, or title",
+                ));
+            }
             for (_, table) in &mut sheets {
-                table.trim_text(true);
+                table.clean_with_options(
+                    trim_whitespace,
+                    collapse_spaces,
+                    remove_blank_rows,
+                    remove_blank_columns,
+                    &text_case,
+                    has_header,
+                );
             }
         }
         SpreadsheetTask::RemoveDuplicateRows => {
             let sheet_index = selected_sheet_index(task_id, &input.parameters, &sheets, false)?;
-            sheets[sheet_index].1.remove_duplicates(has_header);
+            let keep = optional_string(task_id, &input.parameters, "keep", "first")?;
+            if !matches!(keep.as_str(), "first" | "last") {
+                return Err(invalid_parameter(task_id, "keep", "must be first or last"));
+            }
+            let case_sensitive = optional_bool(task_id, &input.parameters, "case_sensitive", true)?;
+            let trim_before_compare =
+                optional_bool(task_id, &input.parameters, "trim_before_compare", false)?;
+            let table = &mut sheets[sheet_index].1;
+            let match_cols = optional_match_columns(task_id, &input.parameters, table, has_header)?;
+            table.remove_duplicates_with_options(
+                has_header,
+                match_cols.as_deref(),
+                keep == "last",
+                case_sensitive,
+                trim_before_compare,
+            );
         }
         SpreadsheetTask::SplitColumn => {
             let sheet_index = selected_sheet_index(task_id, &input.parameters, &sheets, false)?;
@@ -701,6 +763,28 @@ fn required_columns(
         .iter()
         .map(|value| resolve_column(task_id, "columns", value, table, has_header))
         .collect()
+}
+
+fn optional_match_columns(
+    task_id: &str,
+    parameters: &Value,
+    table: &Table,
+    has_header: bool,
+) -> Result<Option<Vec<usize>>, AppError> {
+    let Some(raw) = parameters.get("match_columns") else {
+        return Ok(None);
+    };
+    let arr = raw
+        .as_array()
+        .ok_or_else(|| invalid_parameter(task_id, "match_columns", "must be an array"))?;
+    if arr.is_empty() {
+        return Ok(None);
+    }
+    let resolved = arr
+        .iter()
+        .map(|value| resolve_column(task_id, "match_columns", value, table, has_header))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Some(resolved))
 }
 
 fn resolve_column(

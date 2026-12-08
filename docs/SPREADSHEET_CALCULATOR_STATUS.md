@@ -333,3 +333,73 @@ Status: `COMPLETE`
 - `cargo test --test http_api calculator_exposes_all_operation_groups_and_result_lifecycle` — passed.
 - Full `cargo test --test http_api` now contains a newly added unrelated test `executes_all_sixty_registered_tasks_via_http_api`; it failed at `tests/http_api.rs:995` because `pdf.protect` returned 422 `INVALID_PARAMETERS` (`must be 8-127 bytes and contain no control characters`) where the test expected 202. This is outside calculator scope and was not modified.
 - First full `cargo test` attempt also hit a transient Windows file lock when launching the integration-test binary; the focused rerun executed successfully.
+
+## Stage 4 — Statistical Calculations
+
+Status: `COMPLETE`
+
+### Mathematical methods documented
+
+- Descriptive summary: population/sample variance computed by Welford-style incremental mean and sum of squared deviations; standard deviation is the positive square root of those variances.
+- Median/quartiles/percentiles: linear interpolation on sorted numeric values, with percentiles constrained to `0.0..=100.0` and at most 1000 requested values.
+- Modes: values sharing the maximum frequency; empty when no value repeats.
+- Frequency percentages: `count / numeric_value_count * 100`.
+- Pearson correlation: pairwise complete rows only; returns `None` for fewer than 2 pairs or zero variance in either column, and clamps the coefficient to `-1.0..=1.0`.
+- Tukey IQR outliers: values outside `[Q1 - 1.5*IQR, Q3 + 1.5*IQR]`.
+- Z-score outliers: values where `abs(value - mean) > population_stddev * threshold`; default threshold `3.0`, configurable via `outlier_threshold`, with `None` when standard deviation is zero or unavailable.
+
+### Completed
+
+- Verified empty datasets, single-row datasets, constant columns, missing/invalid values, negative values, percentile boundaries, pairwise correlation edge cases, and frequency/count consistency.
+- Added `OutlierMethod::ZScore` and a validated optional `outlier_threshold` to the `Statistics` operation.
+- Added a Z-score outlier test and invalid-threshold validation.
+- Kept existing Pearson, percentile, variance, and Tukey IQR behavior intact.
+
+### Remaining
+
+- Frontend must send `percentiles` as an array, `outlier_method`, and optional `outlier_threshold`; tracked for Stages 8–9.
+- Formula, reader/header, output orchestration, and HTTP/frontend synchronization remain.
+
+### Modified files
+
+- `src/engines/spreadsheet_calculator/statistical.rs`
+- `src/engines/spreadsheet_calculator/mod.rs`
+- `docs/SPREADSHEET_CALCULATOR_STATUS.md`
+
+### Tests and results
+
+- `cargo fmt --all` — applied formatting.
+- `cargo fmt --all -- --check` — passed.
+- `cargo check` — passed with the same two pre-existing warnings.
+- `cargo test --lib` — passed: 192 unit tests, 0 failed, 0 ignored.
+- Focused calculator HTTP test passed using a separate temporary Cargo target directory because a running process held the default debug binary.
+
+## Stage 5 — Formula Builder
+
+Status: `COMPLETE`
+
+### Completed
+
+- Audited the typed `FormulaExpr`/`FormulaCall` AST; confirmed 10 supported functions: `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `IF`, `COUNTIF`, `SUMIF`, `ROUND`, `ABS`.
+- Verified nested formulas, numeric/text/boolean values, finite-literal validation, cell-range validation, argument validation, typed result values, and error messages.
+- Changed `IF` to evaluate only the selected branch for each data row, including nested `IF`, `ROUND`, and `ABS`; aggregate branches are still evaluated when selected.
+- Added a test proving an invalid cell reference in the unselected branch does not fail the calculation.
+- No arbitrary code execution or eval-based formula execution was introduced.
+- No additional functions were added: the current frontend exposes only the 10 supported functions, and adding Excel parity functions would be a separate product decision.
+
+### Remaining
+
+- Frontend must build typed formula AST JSON instead of formula strings; tracked for Stages 8–9.
+- Reader/header, output orchestration, HTTP/frontend synchronization, and regression documentation remain.
+
+### Modified files
+
+- `src/engines/spreadsheet_calculator/formula.rs`
+- `docs/SPREADSHEET_CALCULATOR_STATUS.md`
+
+### Tests and results
+
+- `cargo fmt --all` — applied formatting.
+- `cargo fmt --all -- --check` — passed.
+- `cargo check` — passed with the same two pre-existing warnings.
+- `cargo test --lib` — passed: 193 unit tests, 0 failed, 0 ignored.

@@ -227,6 +227,7 @@ impl Processor for WordProcessor {
             supported_output_formats: self.supported_output_formats(),
             output_description,
             supports_multiple_inputs: max_files > 1,
+            preview_capable: true,
             workflow_compatible: true,
         }
     }

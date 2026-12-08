@@ -32,6 +32,7 @@ pub async fn metadata(
             let metadata = spreadsheet_calculator::inspect_file(
                 artifact.path.clone(),
                 format,
+                true,
                 Arc::clone(&state.spreadsheet_concurrency),
             )
             .await

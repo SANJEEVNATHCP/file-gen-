@@ -113,6 +113,7 @@ async fn upload(
     let metadata = match spreadsheet_calculator::inspect_file(
         path.clone(),
         format,
+        true,
         Arc::clone(&state.spreadsheet_concurrency),
     )
     .await
@@ -243,6 +244,7 @@ async fn calculate(
         output_path.clone(),
         request.output.format,
         output.worksheet.clone(),
+        true,
         0,
         request.output.preview_limit,
         Arc::clone(&state.spreadsheet_concurrency),
@@ -315,6 +317,7 @@ async fn result_preview(
             .worksheet
             .clone()
             .unwrap_or_else(|| "Sheet1".to_owned()),
+        true,
         query.offset.unwrap_or(0),
         query.limit.unwrap_or(PREVIEW_LIMIT),
         Arc::clone(&state.spreadsheet_concurrency),

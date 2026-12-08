@@ -124,33 +124,129 @@ impl Table {
     }
 
     pub(crate) fn trim_text(&mut self, remove_empty_rows: bool) {
-        for row in &mut self.rows {
+        self.clean_with_options(true, false, remove_empty_rows, false, "none", true);
+    }
+
+    pub(crate) fn clean_with_options(
+        &mut self,
+        trim_whitespace: bool,
+        collapse_spaces: bool,
+        remove_blank_rows: bool,
+        remove_blank_columns: bool,
+        text_case: &str,
+        has_header: bool,
+    ) {
+        let header_count = usize::from(has_header && !self.rows.is_empty());
+        for (row_idx, row) in self.rows.iter_mut().enumerate() {
+            let is_header = row_idx < header_count;
             for value in row {
                 if let CellValue::Text(text) = value {
-                    *text = text.trim().to_owned();
-                    if text.is_empty() {
+                    let mut updated = if trim_whitespace {
+                        text.trim().to_owned()
+                    } else {
+                        text.clone()
+                    };
+                    if collapse_spaces {
+                        updated = updated.split_whitespace().collect::<Vec<_>>().join(" ");
+                    }
+                    if !is_header {
+                        updated = match text_case {
+                            "upper" => updated.to_uppercase(),
+                            "lower" => updated.to_lowercase(),
+                            "title" => to_title_case(&updated),
+                            _ => updated,
+                        };
+                    }
+                    if updated.is_empty() {
                         *value = CellValue::Empty;
+                    } else {
+                        *text = updated;
                     }
                 }
             }
         }
-        if remove_empty_rows {
+        if remove_blank_rows {
             self.rows
                 .retain(|row| row.iter().any(|cell| !cell.is_empty()));
+        }
+        if remove_blank_columns && !self.rows.is_empty() {
+            let width = self.width();
+            let keep_cols: Vec<usize> = (0..width)
+                .filter(|&col| {
+                    self.rows
+                        .iter()
+                        .any(|row| row.get(col).is_some_and(|cell| !cell.is_empty()))
+                })
+                .collect();
+            if keep_cols.len() < width {
+                for row in &mut self.rows {
+                    *row = keep_cols
+                        .iter()
+                        .map(|&col| row.get(col).cloned().unwrap_or(CellValue::Empty))
+                        .collect();
+                }
+            }
         }
     }
 
     pub(crate) fn remove_duplicates(&mut self, has_header: bool) {
+        self.remove_duplicates_with_options(has_header, None, false, true, false);
+    }
+
+    pub(crate) fn remove_duplicates_with_options(
+        &mut self,
+        has_header: bool,
+        match_columns: Option<&[usize]>,
+        keep_last: bool,
+        case_sensitive: bool,
+        trim_before_compare: bool,
+    ) -> usize {
         let header_count = usize::from(has_header && !self.rows.is_empty());
-        let mut seen = HashSet::new();
         let mut rows = std::mem::take(&mut self.rows);
         let header = rows.drain(..header_count).collect::<Vec<_>>();
+        let original_len = rows.len();
+
+        let make_key = |row: &[CellValue]| -> Vec<String> {
+            let indices: Box<dyn Iterator<Item = usize>> = match match_columns {
+                Some(cols) if !cols.is_empty() => Box::new(cols.iter().copied()),
+                _ => Box::new(0..row.len()),
+            };
+            indices
+                .map(|idx| {
+                    let mut val = row.get(idx).map(CellValue::as_text).unwrap_or_default();
+                    if trim_before_compare {
+                        val = val.trim().to_owned();
+                    }
+                    if !case_sensitive {
+                        val = val.to_lowercase();
+                    }
+                    val
+                })
+                .collect()
+        };
+
+        let mut seen = HashSet::new();
+        let kept: Vec<Vec<CellValue>> = if keep_last {
+            let mut rev_kept = Vec::with_capacity(rows.len());
+            for row in rows.into_iter().rev() {
+                let key = make_key(&row);
+                if seen.insert(key) {
+                    rev_kept.push(row);
+                }
+            }
+            rev_kept.reverse();
+            rev_kept
+        } else {
+            rows.into_iter()
+                .filter(|row| seen.insert(make_key(row)))
+                .collect()
+        };
+
+        let removed = original_len.saturating_sub(kept.len());
         let mut output = header;
-        output.extend(rows.into_iter().filter(|row| {
-            let key = row.iter().map(CellValue::as_text).collect::<Vec<_>>();
-            seen.insert(key)
-        }));
+        output.extend(kept);
         self.rows = output;
+        removed
     }
 
     pub(crate) fn split_column(
@@ -532,4 +628,25 @@ pub(crate) fn file_access_error(error: std::io::Error) -> AppError {
     AppError::FileAccess {
         detail: error.to_string(),
     }
+}
+
+fn to_title_case(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut cap_next = true;
+    for ch in input.chars() {
+        if ch.is_whitespace() {
+            cap_next = true;
+            out.push(ch);
+        } else if cap_next {
+            for upper in ch.to_uppercase() {
+                out.push(upper);
+            }
+            cap_next = false;
+        } else {
+            for lower in ch.to_lowercase() {
+                out.push(lower);
+            }
+        }
+    }
+    out
 }

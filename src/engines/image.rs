@@ -19,7 +19,9 @@ use tokio::sync::Semaphore;
 use crate::{
     error::AppError,
     processing::{FileMetadata, ProcessInput, ProcessOutput, ProcessingContext, ProcessingFile},
-    processor::{param, InputFileSpec, Processor, ProcessorFuture, ProcessorMetadata},
+    processor::{
+        param, InputFileSpec, ParameterCondition, Processor, ProcessorFuture, ProcessorMetadata,
+    },
     registry::TaskRegistry,
 };
 
@@ -176,39 +178,46 @@ impl Processor for ImageProcessor {
                 json!({ "fit": "contain" }),
                 "Resized image in the original format.",
             ),
-            ImageTask::ConvertFormat => (
-                "Convert Image Format",
-                "Convert an image between PNG, JPEG, and WebP formats.",
-                1,
-                vec![
-                    param(
-                        "format",
-                        "string",
-                        true,
-                        "Target image format",
-                        Some(json!("webp")),
-                        &["png", "jpg", "jpeg", "webp"],
-                    ),
-                    param(
-                        "quality",
-                        "integer",
-                        false,
-                        "JPEG quality (1-100, JPEG target only)",
-                        Some(json!(90)),
-                        &[],
-                    ),
-                    param(
-                        "background",
-                        "string",
-                        false,
-                        "Hex background color when flattening alpha for JPEG",
-                        Some(json!("#FFFFFF")),
-                        &[],
-                    ),
-                ],
-                json!({ "format": "webp" }),
-                "Converted image in the requested format.",
-            ),
+            ImageTask::ConvertFormat => {
+                let mut quality_param = param(
+                    "quality",
+                    "integer",
+                    false,
+                    "JPEG quality (1-100, JPEG target only)",
+                    Some(json!(90)),
+                    &[],
+                );
+                quality_param.visible_when = Some(ParameterCondition {
+                    key: "format",
+                    equals: json!("jpg"),
+                });
+                (
+                    "Convert Image Format",
+                    "Convert an image between PNG, JPEG, and WebP formats.",
+                    1,
+                    vec![
+                        param(
+                            "format",
+                            "string",
+                            true,
+                            "Target image format",
+                            Some(json!("webp")),
+                            &["png", "jpg", "jpeg", "webp"],
+                        ),
+                        quality_param,
+                        param(
+                            "background",
+                            "string",
+                            false,
+                            "Hex background color when flattening alpha for JPEG",
+                            Some(json!("#FFFFFF")),
+                            &[],
+                        ),
+                    ],
+                    json!({ "format": "webp" }),
+                    "Converted image in the requested format.",
+                )
+            }
             ImageTask::Crop => (
                 "Crop Image",
                 "Crop an image to a rectangular region.",
@@ -263,14 +272,14 @@ impl Processor for ImageProcessor {
                 "Flip an image horizontally or vertically.",
                 1,
                 vec![param(
-                    "direction",
+                    "axis",
                     "string",
-                    true,
+                    false,
                     "Flip axis",
                     Some(json!("horizontal")),
                     &["horizontal", "vertical"],
                 )],
-                json!({ "direction": "horizontal" }),
+                json!({ "axis": "horizontal" }),
                 "Flipped image in the original format.",
             ),
             ImageTask::BackgroundColor => (
@@ -336,6 +345,7 @@ impl Processor for ImageProcessor {
             supported_output_formats: self.supported_output_formats(),
             output_description,
             supports_multiple_inputs: max_files > 1,
+            preview_capable: true,
             workflow_compatible: true,
         }
     }

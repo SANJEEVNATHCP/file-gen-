@@ -11,6 +11,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
   <script src="task-catalog.js" defer></script>
+  <script src="mega-menu.js" defer></script>
   <script src="all-tasks.js" defer></script>
 </head>
 <body>
@@ -31,7 +32,7 @@
 
       <nav class="desktop-nav" aria-label="Main navigation">
         <a class="nav-link" href="index.html">Home</a>
-        <a class="nav-link" href="all-tasks.html" aria-current="page">All tasks</a>
+        <button class="nav-link nav-dropdown-trigger" id="all-tasks-trigger" type="button" aria-expanded="false" aria-controls="all-tasks-mega-menu" aria-current="page">All tasks <svg class="nav-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
         <a class="nav-link" href="workflow.html">Docs Workflow</a>
       </nav>
 

@@ -207,6 +207,7 @@ impl Default for CalculationConfig {
 pub async fn inspect_file(
     path: PathBuf,
     format: InputFormat,
+    has_headers: bool,
     concurrency: Arc<Semaphore>,
 ) -> Result<SpreadsheetMetadata, AppError> {
     run_blocking_limited(concurrency, move || {
@@ -214,7 +215,7 @@ pub async fn inspect_file(
         let worksheets = input
             .worksheets
             .iter()
-            .map(|worksheet| worksheet_metadata(&worksheet.table, &worksheet.name, true))
+            .map(|worksheet| worksheet_metadata(&worksheet.table, &worksheet.name, has_headers))
             .collect();
         Ok(SpreadsheetMetadata {
             format: input.format,
@@ -344,13 +345,14 @@ pub async fn preview_result_file(
     path: PathBuf,
     format: OutputFormat,
     worksheet_name: String,
+    has_headers: bool,
     offset: usize,
     limit: usize,
     concurrency: Arc<Semaphore>,
 ) -> Result<PreviewPage, AppError> {
     run_blocking_limited(concurrency, move || {
         let table = read_preview(&path, format)?;
-        preview_table(&table, &worksheet_name, true, offset, limit)
+        preview_table(&table, &worksheet_name, has_headers, offset, limit)
     })
     .await
 }

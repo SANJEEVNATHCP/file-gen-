@@ -95,6 +95,7 @@ pub async fn upload(
             match spreadsheet_calculator::inspect_file(
                 path.clone(),
                 format,
+                true,
                 Arc::clone(&state.spreadsheet_concurrency),
             )
             .await

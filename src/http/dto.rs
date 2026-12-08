@@ -97,9 +97,15 @@ pub struct ColumnTypeDto {
 #[derive(Debug, Deserialize)]
 pub struct PreviewQuery {
     pub worksheet: Option<String>,
+    pub has_headers: Option<bool>,
     pub offset: Option<usize>,
     pub limit: Option<usize>,
     pub search: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HeaderQuery {
+    pub has_headers: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -116,6 +122,7 @@ pub struct TaskDto {
     pub supported_output_formats: Vec<String>,
     pub output_description: String,
     pub supports_multiple_inputs: bool,
+    pub preview_capable: bool,
     pub workflow_compatible: bool,
 }
 
@@ -141,9 +148,131 @@ impl From<ProcessorMetadata> for TaskDto {
                 .collect(),
             output_description: meta.output_description.to_owned(),
             supports_multiple_inputs: meta.supports_multiple_inputs,
+            preview_capable: meta.preview_capable,
             workflow_compatible: meta.workflow_compatible,
         }
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskConfigurationDto {
+    pub task_id: String,
+    pub name: String,
+    pub category: String,
+    pub description: String,
+    pub input_formats: Vec<String>,
+    pub output_formats: Vec<String>,
+    pub input_files: InputFileSpec,
+    pub batch_support: bool,
+    pub preview_capable: bool,
+    pub workflow_compatible: bool,
+    pub max_file_size_bytes: u64,
+    pub price_inr: u32,
+    pub properties: Vec<ParameterFieldSpec>,
+    pub default_configuration: serde_json::Value,
+    pub output_description: String,
+}
+
+impl TaskConfigurationDto {
+    pub fn from_metadata(meta: ProcessorMetadata, max_file_size_bytes: u64) -> Self {
+        Self {
+            task_id: meta.task_id.to_owned(),
+            name: meta.display_name.to_owned(),
+            category: meta.category.to_owned(),
+            description: meta.description.to_owned(),
+            input_formats: meta
+                .supported_input_formats
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect(),
+            output_formats: meta
+                .supported_output_formats
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect(),
+            input_files: meta.input_files,
+            batch_support: meta.supports_multiple_inputs,
+            preview_capable: meta.preview_capable,
+            workflow_compatible: meta.workflow_compatible,
+            max_file_size_bytes,
+            price_inr: 10,
+            properties: meta.parameters,
+            default_configuration: meta.default_configuration,
+            output_description: meta.output_description.to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskOutputOptions {
+    pub format: Option<String>,
+    pub filename: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskValidateRequest {
+    #[serde(alias = "input_file_id")]
+    pub input_file_id: Option<String>,
+    #[serde(default, alias = "input_file_ids")]
+    pub input_file_ids: Vec<String>,
+    #[serde(default)]
+    pub properties: serde_json::Value,
+    #[serde(default)]
+    pub output: Option<TaskOutputOptions>,
+}
+
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskPreviewDto {
+    pub summary: String,
+    pub approximate: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duplicate_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry_count: Option<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub worksheets: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskValidateResponse {
+    pub valid: bool,
+    pub field_errors: std::collections::BTreeMap<String, String>,
+    pub warnings: Vec<String>,
+    pub resolved_configuration: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<TaskPreviewDto>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskProcessRequest {
+    #[serde(alias = "input_file_id")]
+    pub input_file_id: Option<String>,
+    #[serde(default, alias = "input_file_ids")]
+    pub input_file_ids: Vec<String>,
+    #[serde(default)]
+    pub properties: serde_json::Value,
+    #[serde(default)]
+    pub output: Option<TaskOutputOptions>,
 }
 
 #[derive(Serialize)]
@@ -361,4 +490,172 @@ impl From<&ResultArtifact> for ResultData {
             download_url: format!("/api/results/{}/download", artifact.id),
         }
     }
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectQuery {
+    pub sheet: Option<String>,
+    pub offset: Option<usize>,
+    pub limit: Option<usize>,
+    pub has_headers: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfPageRenderQuery {
+    pub width: Option<u32>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfPageSummaryDto {
+    pub page_number: usize,
+    pub width_pt: f32,
+    pub height_pt: f32,
+    pub thumbnail_url: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveEntryDto {
+    pub path: String,
+    pub is_dir: bool,
+    pub size_bytes: u64,
+    pub compressed_bytes: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextLineDto {
+    pub line_number: usize,
+    pub text: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PptxSlideSummaryDto {
+    pub slide_number: usize,
+    pub title: String,
+    pub snippet: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileInspectionDto {
+    pub file_id: String,
+    pub file_name: String,
+    pub extension: String,
+    pub size_bytes: u64,
+    pub kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_count: Option<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<PdfPageSummaryDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worksheets: Option<Vec<WorksheetMetadata>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_sheet: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<Vec<serde_json::Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_rows: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_columns: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry_count: Option<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub entries: Vec<ArchiveEntryDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_count: Option<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<TextLineDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paragraph_count: Option<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub paragraphs: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slide_count: Option<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub slides: Vec<PptxSlideSummaryDto>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowStepRequest {
+    pub task_id: String,
+    #[serde(default)]
+    pub properties: serde_json::Value,
+    #[serde(default)]
+    pub output: Option<TaskOutputOptions>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowExecuteRequest {
+    #[serde(default, alias = "input_file_ids")]
+    pub input_file_ids: Vec<String>,
+    #[serde(default)]
+    pub input_file_id: Option<String>,
+    pub steps: Vec<WorkflowStepRequest>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchItemRequest {
+    pub file_id: String,
+    #[serde(default)]
+    pub properties: Option<serde_json::Value>,
+    #[serde(default)]
+    pub output: Option<TaskOutputOptions>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchProcessRequest {
+    pub items: Vec<BatchItemRequest>,
+    #[serde(default)]
+    pub shared_properties: serde_json::Value,
+    #[serde(default)]
+    pub shared_output: Option<TaskOutputOptions>,
+    #[serde(default)]
+    pub bundle_zip: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchItemResultDto {
+    pub file_id: String,
+    pub file_name: String,
+    pub status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_url: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<OutputFileDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchProcessResponse {
+    pub task_id: String,
+    pub total_count: usize,
+    pub succeeded_count: usize,
+    pub failed_count: usize,
+    pub results: Vec<BatchItemResultDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bundle_result_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bundle_download_url: Option<String>,
 }

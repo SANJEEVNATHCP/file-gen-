@@ -73,6 +73,15 @@ enum PdfTask {
     Protect,
 }
 
+#[derive(Clone)]
+struct OverlayOptions {
+    style: OverlayStyle,
+    font_size: i64,
+    position: String,
+    target_pages: Option<Vec<u32>>,
+    exclude_first_page: bool,
+}
+
 #[derive(Clone, Copy)]
 enum OverlayStyle {
     PageNumber,
@@ -181,27 +190,62 @@ impl Processor for PdfProcessor {
             ),
             PdfTask::Split => (
                 "Split PDF",
-                "Split every page of a PDF into individual single-page PDFs.",
+                "Split a PDF by every page, custom page list, or fixed pages per output file.",
                 1,
                 1,
-                vec![],
-                json!({}),
-                "One PDF file per page.",
+                vec![
+                    param(
+                        "mode",
+                        "string",
+                        false,
+                        "How to split the PDF",
+                        Some(json!("every_page")),
+                        &["every_page", "ranges", "fixed_count"],
+                    ),
+                    param(
+                        "pages",
+                        "integer[]",
+                        false,
+                        "1-based page numbers to extract as split pages (used when mode is ranges)",
+                        None,
+                        &[],
+                    ),
+                    param(
+                        "pages_per_output",
+                        "integer",
+                        false,
+                        "Number of pages per output PDF (used when mode is fixed_count)",
+                        Some(json!(1)),
+                        &[],
+                    ),
+                ],
+                json!({ "mode": "every_page", "pages_per_output": 1 }),
+                "Multiple split PDF files.",
             ),
             PdfTask::ExtractPages => (
                 "Extract PDF Pages",
-                "Extract selected 1-based page numbers into a new PDF.",
+                "Extract selected 1-based page numbers into a new PDF or separate PDFs.",
                 1,
                 1,
-                vec![param(
-                    "pages",
-                    "integer[]",
-                    true,
-                    "1-based page numbers to extract",
-                    None,
-                    &[],
-                )],
-                json!({ "pages": [1] }),
+                vec![
+                    param(
+                        "pages",
+                        "integer[]",
+                        true,
+                        "1-based page numbers to extract",
+                        None,
+                        &[],
+                    ),
+                    param(
+                        "separate_files",
+                        "boolean",
+                        false,
+                        "Save each extracted page as a separate PDF file",
+                        Some(json!(false)),
+                        &[],
+                    ),
+                ],
+                json!({ "pages": [1], "separate_files": false }),
                 "PDF containing only the selected pages.",
             ),
             PdfTask::DeletePages => (
@@ -222,7 +266,7 @@ impl Processor for PdfProcessor {
             ),
             PdfTask::RotatePages => (
                 "Rotate PDF Pages",
-                "Rotate all or selected pages by 90, 180, or 270 degrees.",
+                "Rotate all, odd, even, or selected pages by 90, 180, or 270 degrees.",
                 1,
                 1,
                 vec![
@@ -235,15 +279,23 @@ impl Processor for PdfProcessor {
                         &["90", "180", "270"],
                     ),
                     param(
+                        "apply_to",
+                        "string",
+                        false,
+                        "Which pages to rotate",
+                        Some(json!("all")),
+                        &["all", "odd", "even", "custom"],
+                    ),
+                    param(
                         "pages",
                         "integer[]",
                         false,
-                        "Optional 1-based page numbers (defaults to all pages)",
+                        "Optional 1-based page numbers (used when apply_to is custom)",
                         None,
                         &[],
                     ),
                 ],
-                json!({ "degrees": 90 }),
+                json!({ "degrees": 90, "apply_to": "all" }),
                 "PDF with rotated pages.",
             ),
             PdfTask::ReorderPages => (
@@ -264,34 +316,107 @@ impl Processor for PdfProcessor {
             ),
             PdfTask::AddPageNumbers => (
                 "Add Page Numbers",
-                "Stamp sequential page numbers onto every page.",
+                "Stamp sequential page numbers onto pages with custom position, prefix, and size.",
                 1,
                 1,
-                vec![param(
-                    "start",
-                    "integer",
-                    false,
-                    "Starting page number (>= 1)",
-                    Some(json!(1)),
-                    &[],
-                )],
-                json!({ "start": 1 }),
+                vec![
+                    param(
+                        "start",
+                        "integer",
+                        false,
+                        "Starting page number (>= 1)",
+                        Some(json!(1)),
+                        &[],
+                    ),
+                    param(
+                        "prefix",
+                        "string",
+                        false,
+                        "Optional text before each number (e.g. 'Page ')",
+                        Some(json!("")),
+                        &[],
+                    ),
+                    param(
+                        "suffix",
+                        "string",
+                        false,
+                        "Optional text after each number",
+                        Some(json!("")),
+                        &[],
+                    ),
+                    param(
+                        "position",
+                        "string",
+                        false,
+                        "Where to place the page number",
+                        Some(json!("bottom_center")),
+                        &[
+                            "bottom_center",
+                            "bottom_left",
+                            "bottom_right",
+                            "top_center",
+                            "top_right",
+                        ],
+                    ),
+                    param(
+                        "font_size",
+                        "integer",
+                        false,
+                        "Font size in points (8-36)",
+                        Some(json!(10)),
+                        &[],
+                    ),
+                    param(
+                        "exclude_first_page",
+                        "boolean",
+                        false,
+                        "Skip numbering on page 1 (cover page)",
+                        Some(json!(false)),
+                        &[],
+                    ),
+                ],
+                json!({
+                    "start": 1,
+                    "prefix": "",
+                    "suffix": "",
+                    "position": "bottom_center",
+                    "font_size": 10,
+                    "exclude_first_page": false
+                }),
                 "PDF with page numbers added.",
             ),
             PdfTask::AddWatermark => (
                 "Add Watermark",
-                "Overlay diagonal watermark text onto every page.",
+                "Overlay diagonal watermark text onto all or selected pages.",
                 1,
                 1,
-                vec![param(
-                    "text",
-                    "string",
-                    true,
-                    "Watermark text (1-80 characters)",
-                    None,
-                    &[],
-                )],
-                json!({ "text": "CONFIDENTIAL" }),
+                vec![
+                    param(
+                        "text",
+                        "string",
+                        true,
+                        "Watermark text (1-80 characters)",
+                        None,
+                        &[],
+                    ),
+                    param(
+                        "font_size",
+                        "integer",
+                        false,
+                        "Watermark font size in points (12-96)",
+                        Some(json!(48)),
+                        &[],
+                    ),
+                    param(
+                        "pages",
+                        "integer[]",
+                        false,
+                        "Optional 1-based pages to watermark (defaults to all pages)",
+                        None,
+                        &[],
+                    ),
+                ],
+                json!({ "text": "CONFIDENTIAL", "font_size": 48 }),
                 "Watermarked PDF document.",
             ),
             PdfTask::RemoveMetadata => (
@@ -379,6 +504,7 @@ impl Processor for PdfProcessor {
             supported_output_formats: self.supported_output_formats(),
             output_description,
             supports_multiple_inputs: max_files > 1,
+            preview_capable: true,
             workflow_compatible: true,
         }
     }
@@ -434,12 +560,48 @@ fn execute_task(
             let input_path = require_single_input(task, &workspace, &input)?;
             let source = load_pdf(task, &input_path)?;
             let page_count = checked_page_count(task, &source)?;
-            let mut files = Vec::with_capacity(page_count);
-            for page_number in 1..=page_count as u32 {
+            let mode = optional_text(task, &input.parameters, "mode", "every_page")?;
+            let groups: Vec<Vec<u32>> = match mode.as_str() {
+                "every_page" => (1..=page_count as u32).map(|p| vec![p]).collect(),
+                "ranges" => {
+                    let pages = required_page_list(task, &input.parameters, "pages")?;
+                    validate_page_list(task, &pages, page_count, false)?;
+                    pages.into_iter().map(|p| vec![p]).collect()
+                }
+                "fixed_count" => {
+                    let per_file =
+                        optional_integer(task, &input.parameters, "pages_per_output", 1)?;
+                    if per_file < 1 || per_file > page_count as i64 {
+                        return Err(invalid_parameter(
+                            task,
+                            "pages_per_output",
+                            &format!("must be between 1 and {page_count}"),
+                        ));
+                    }
+                    let all_pages: Vec<u32> = (1..=page_count as u32).collect();
+                    all_pages
+                        .chunks(per_file as usize)
+                        .map(|chunk| chunk.to_vec())
+                        .collect()
+                }
+                other => {
+                    return Err(invalid_parameter(
+                        task,
+                        "mode",
+                        &format!("unsupported split mode '{other}'"),
+                    ));
+                }
+            };
+            let mut files = Vec::with_capacity(groups.len());
+            for (idx, group) in groups.into_iter().enumerate() {
                 let mut document = source.clone();
-                set_page_order(task, &mut document, &[page_number])?;
+                set_page_order(task, &mut document, &group)?;
                 prune_unreachable_objects(&mut document);
-                let file_name = format!("page-{page_number:04}.pdf");
+                let file_name = if mode == "every_page" || group.len() == 1 {
+                    format!("page-{:04}.pdf", group[0])
+                } else {
+                    format!("split-{:04}.pdf", idx + 1)
+                };
                 let path = output_path(&workspace, context, &file_name);
                 save_document(task, &path, document)?;
                 files.push(processing_file(task, path, "application/pdf")?);
@@ -448,11 +610,29 @@ fn execute_task(
         }
         PdfTask::ExtractPages => {
             let input_path = require_single_input(task, &workspace, &input)?;
-            let mut document = load_pdf(task, &input_path)?;
+            let source = load_pdf(task, &input_path)?;
+            let page_count = checked_page_count(task, &source)?;
             let requested = required_page_list(task, &input.parameters, "pages")?;
-            set_page_order(task, &mut document, &requested)?;
-            prune_unreachable_objects(&mut document);
-            save_pdf(task, &workspace, context, "extracted-pages.pdf", document)
+            validate_page_list(task, &requested, page_count, false)?;
+            let separate_files = optional_bool(task, &input.parameters, "separate_files", false)?;
+            if separate_files {
+                let mut files = Vec::with_capacity(requested.len());
+                for page_num in requested {
+                    let mut document = source.clone();
+                    set_page_order(task, &mut document, &[page_num])?;
+                    prune_unreachable_objects(&mut document);
+                    let file_name = format!("extracted-page-{page_num:04}.pdf");
+                    let path = output_path(&workspace, context, &file_name);
+                    save_document(task, &path, document)?;
+                    files.push(processing_file(task, path, "application/pdf")?);
+                }
+                Ok(ProcessOutput { files })
+            } else {
+                let mut document = source;
+                set_page_order(task, &mut document, &requested)?;
+                prune_unreachable_objects(&mut document);
+                save_pdf(task, &workspace, context, "extracted-pages.pdf", document)
+            }
         }
         PdfTask::DeletePages => {
             let input_path = require_single_input(task, &workspace, &input)?;
@@ -482,7 +662,25 @@ fn execute_task(
                 ));
             }
             let page_count = checked_page_count(task, &document)?;
-            let pages = optional_page_list(task, &input.parameters, "pages", page_count)?;
+            let apply_to = optional_text(task, &input.parameters, "apply_to", "all")?;
+            let has_explicit_pages = input.parameters.get("pages").is_some();
+            let pages: Vec<u32> =
+                if apply_to == "custom" || (apply_to == "all" && has_explicit_pages) {
+                    optional_page_list(task, &input.parameters, "pages", page_count)?
+                } else {
+                    match apply_to.as_str() {
+                        "all" => (1..=page_count as u32).collect(),
+                        "odd" => (1..=page_count as u32).filter(|p| p % 2 == 1).collect(),
+                        "even" => (1..=page_count as u32).filter(|p| p % 2 == 0).collect(),
+                        other => {
+                            return Err(invalid_parameter(
+                                task,
+                                "apply_to",
+                                &format!("unsupported apply_to '{other}'"),
+                            ));
+                        }
+                    }
+                };
             for page_number in pages {
                 let page_id = page_id(task, &document, page_number)?;
                 let inherited_rotation = inherited_object(task, &document, page_id, b"Rotate")
@@ -521,8 +719,39 @@ fn execute_task(
                     "page number would overflow",
                 ));
             }
-            add_page_labels(task, &mut document, OverlayStyle::PageNumber, |index, _| {
-                (start + index as i64).to_string()
+            let prefix = optional_text(task, &input.parameters, "prefix", "")?;
+            let suffix = optional_text(task, &input.parameters, "suffix", "")?;
+            let position = optional_text(task, &input.parameters, "position", "bottom_center")?;
+            if !matches!(
+                position.as_str(),
+                "bottom_center" | "bottom_left" | "bottom_right" | "top_center" | "top_right"
+            ) {
+                return Err(invalid_parameter(
+                    task,
+                    "position",
+                    "unsupported page number position",
+                ));
+            }
+            let font_size = optional_integer(task, &input.parameters, "font_size", 10)?;
+            if !(8..=36).contains(&font_size) {
+                return Err(invalid_parameter(
+                    task,
+                    "font_size",
+                    "must be between 8 and 36",
+                ));
+            }
+            let exclude_first_page =
+                optional_bool(task, &input.parameters, "exclude_first_page", false)?;
+            let options = OverlayOptions {
+                style: OverlayStyle::PageNumber,
+                font_size,
+                position,
+                target_pages: None,
+                exclude_first_page,
+            };
+            add_page_labels(task, &mut document, &options, |index, _| {
+                let num = start + index as i64;
+                format!("{prefix}{num}{suffix}")
             })?;
             save_pdf(task, &workspace, context, "numbered.pdf", document)
         }
@@ -531,9 +760,33 @@ fn execute_task(
             let mut document = load_pdf(task, &input_path)?;
             let text = required_text(task, &input.parameters, "text")?;
             validate_overlay_text(task, &text)?;
-            add_page_labels(task, &mut document, OverlayStyle::Watermark, |_, _| {
-                text.clone()
-            })?;
+            let font_size = optional_integer(task, &input.parameters, "font_size", 48)?;
+            if !(12..=96).contains(&font_size) {
+                return Err(invalid_parameter(
+                    task,
+                    "font_size",
+                    "must be between 12 and 96",
+                ));
+            }
+            let page_count = checked_page_count(task, &document)?;
+            let target_pages = if input.parameters.get("pages").is_some() {
+                Some(optional_page_list(
+                    task,
+                    &input.parameters,
+                    "pages",
+                    page_count,
+                )?)
+            } else {
+                None
+            };
+            let options = OverlayOptions {
+                style: OverlayStyle::Watermark,
+                font_size,
+                position: "center".to_owned(),
+                target_pages,
+                exclude_first_page: false,
+            };
+            add_page_labels(task, &mut document, &options, |_, _| text.clone())?;
             save_pdf(task, &workspace, context, "watermarked.pdf", document)
         }
         PdfTask::RemoveMetadata => {
@@ -925,7 +1178,7 @@ fn materialize_page_attributes(
 fn add_page_labels(
     task: PdfTask,
     document: &mut Document,
-    style: OverlayStyle,
+    options: &OverlayOptions,
     label_for_page: impl Fn(usize, ObjectId) -> String,
 ) -> Result<(), AppError> {
     let pages = document.get_pages().into_values().collect::<Vec<_>>();
@@ -936,21 +1189,39 @@ fn add_page_labels(
     });
 
     for (index, page_id) in pages.into_iter().enumerate() {
+        let page_num = (index + 1) as u32;
+        if options.exclude_first_page && page_num == 1 {
+            continue;
+        }
+        if let Some(target_pages) = &options.target_pages {
+            if !target_pages.contains(&page_num) {
+                continue;
+            }
+        }
         let label = label_for_page(index, page_id);
         validate_overlay_text(task, &label)?;
         add_font_to_page(task, document, page_id, font_id)?;
 
         let (left, bottom, right, top) = page_box(task, document, page_id, b"MediaBox")?;
-        let content = match style {
+        let font_size = options.font_size;
+        let content = match options.style {
             OverlayStyle::PageNumber => {
-                let x = left + ((right - left) / 2.0) - 10.0;
-                let y = bottom + 20.0;
+                let text_width = (label.len() as f32) * (font_size as f32) * 0.5;
+                let x = match options.position.as_str() {
+                    "bottom_left" => left + 24.0,
+                    "bottom_right" | "top_right" => (right - 24.0 - text_width).max(left + 12.0),
+                    _ => left + ((right - left) / 2.0) - (text_width / 2.0),
+                };
+                let y = match options.position.as_str() {
+                    "top_center" | "top_right" => (top - 28.0).max(bottom + 12.0),
+                    _ => bottom + 20.0,
+                };
                 Content {
                     operations: vec![
                         Operation::new("BT", vec![]),
                         Operation::new(
                             "Tf",
-                            vec![Object::Name(b"FWFileworkFont".to_vec()), 10.into()],
+                            vec![Object::Name(b"FWFileworkFont".to_vec()), font_size.into()],
                         ),
                         Operation::new("Td", vec![Object::Real(x), Object::Real(y)]),
                         Operation::new("Tj", vec![Object::string_literal(label)]),
@@ -971,7 +1242,7 @@ fn add_page_labels(
                         Operation::new("BT", vec![]),
                         Operation::new(
                             "Tf",
-                            vec![Object::Name(b"FWFileworkFont".to_vec()), 48.into()],
+                            vec![Object::Name(b"FWFileworkFont".to_vec()), font_size.into()],
                         ),
                         Operation::new(
                             "Tm",
@@ -1297,6 +1568,81 @@ pub(crate) fn render_pdf_to_images(
     })
 }
 
+pub(crate) fn inspect_pdf_pages(input_path: &Path) -> Result<Vec<(usize, f32, f32)>, AppError> {
+    let bytes = fs::read(input_path).map_err(|error| processing_error(PdfTask::ToImages, error))?;
+    let pdf = Pdf::new(Arc::new(bytes))
+        .map_err(|error| processing_error(PdfTask::ToImages, format!("{error:?}")))?;
+    let pages = pdf.pages();
+    if pages.is_empty() || pages.len() > MAX_PDF_PAGES {
+        return Err(invalid_parameter(
+            PdfTask::ToImages,
+            "file",
+            &format!("PDF must contain between 1 and {MAX_PDF_PAGES} pages"),
+        ));
+    }
+    Ok(pages
+        .iter()
+        .enumerate()
+        .map(|(index, page)| {
+            let (width, height) = page.render_dimensions();
+            (index + 1, width, height)
+        })
+        .collect())
+}
+
+pub(crate) fn render_pdf_page_png(
+    input_path: &Path,
+    page_number: usize,
+    max_width: u32,
+) -> Result<Vec<u8>, AppError> {
+    if page_number == 0 {
+        return Err(invalid_parameter(
+            PdfTask::ToImages,
+            "page",
+            "page number must be >= 1",
+        ));
+    }
+    let bytes = fs::read(input_path).map_err(|error| processing_error(PdfTask::ToImages, error))?;
+    let pdf = Pdf::new(Arc::new(bytes))
+        .map_err(|error| processing_error(PdfTask::ToImages, format!("{error:?}")))?;
+    let pages = pdf.pages();
+    let page = pages.get(page_number - 1).ok_or_else(|| {
+        invalid_parameter(
+            PdfTask::ToImages,
+            "page",
+            &format!("page {page_number} out of range (1..={})", pages.len()),
+        )
+    })?;
+    let (width, height) = page.render_dimensions();
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return Err(processing_error(
+            PdfTask::ToImages,
+            "PDF page has invalid render dimensions",
+        ));
+    }
+    let target_w = (max_width.clamp(120, 1600)) as f32;
+    let width_scale = (target_w / width).min(2.0);
+    let edge_scale = (MAX_RENDER_EDGE / width.max(height)).min(1.0);
+    let scale = width_scale.min(edge_scale).max(0.1);
+    let cache = RenderCache::new();
+    let interpreter_settings = InterpreterSettings::default();
+    let render_settings = RenderSettings::default();
+    let pixmap = hayro::render(
+        page,
+        &cache,
+        &interpreter_settings,
+        &render_settings,
+        &PixmapSettings {
+            x_scale: scale,
+            y_scale: scale,
+            ..PixmapSettings::default()
+        },
+    );
+    pixmap
+        .into_png()
+        .map_err(|error| processing_error(PdfTask::ToImages, error))
+}
+
 fn extract_images(
     task: PdfTask,
     input_path: &Path,
@@ -1567,6 +1913,35 @@ fn required_text(task: PdfTask, parameters: &Value, name: &str) -> Result<String
         .filter(|value| !value.trim().is_empty())
         .map(ToOwned::to_owned)
         .ok_or_else(|| invalid_parameter(task, name, "must be a non-empty string"))
+}
+
+fn optional_text(
+    task: PdfTask,
+    parameters: &Value,
+    name: &str,
+    default: &str,
+) -> Result<String, AppError> {
+    match parameters.get(name) {
+        Some(value) => value
+            .as_str()
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| invalid_parameter(task, name, "must be a string")),
+        None => Ok(default.to_owned()),
+    }
+}
+
+fn optional_bool(
+    task: PdfTask,
+    parameters: &Value,
+    name: &str,
+    default: bool,
+) -> Result<bool, AppError> {
+    match parameters.get(name) {
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| invalid_parameter(task, name, "must be a boolean")),
+        None => Ok(default),
+    }
 }
 
 fn validate_overlay_text(task: PdfTask, text: &str) -> Result<(), AppError> {

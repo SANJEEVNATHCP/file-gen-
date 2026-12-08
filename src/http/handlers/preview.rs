@@ -58,7 +58,7 @@ pub async fn preview(
         artifact.path.clone(),
         format,
         worksheet,
-        true,
+        query.has_headers.unwrap_or(true),
         offset,
         limit,
         query.search.as_deref(),

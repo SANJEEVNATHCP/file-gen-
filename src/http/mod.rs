@@ -35,6 +35,15 @@ pub fn router(state: AppState) -> Router {
             get(handlers::files::get_file).delete(handlers::files::delete_file),
         )
         .route(
+            "/api/files/{file_id}/inspect",
+            get(handlers::files::inspect_file),
+        )
+        .route("/api/files/{file_id}/raw", get(handlers::files::raw_file))
+        .route(
+            "/api/files/{file_id}/pdf/page/{page}",
+            get(handlers::files::pdf_page_png),
+        )
+        .route(
             "/api/spreadsheet/{file_id}/metadata",
             get(handlers::metadata::metadata),
         )
@@ -48,8 +57,32 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/tasks", get(handlers::tasks::list))
         .route(
+            "/api/tasks/{task_id}/configuration",
+            get(handlers::tasks::configuration),
+        )
+        .route(
+            "/api/tasks/{task_id}/validate",
+            post(handlers::tasks::validate),
+        )
+        .route(
+            "/api/tasks/{task_id}/preview",
+            post(handlers::tasks::preview),
+        )
+        .route(
+            "/api/tasks/{task_id}/process",
+            post(handlers::tasks::process),
+        )
+        .route(
+            "/api/tasks/{task_id}/batch",
+            post(handlers::tasks::process_batch),
+        )
+        .route(
             "/api/tasks/{task_id}/execute",
             post(handlers::tasks::execute),
+        )
+        .route(
+            "/api/workflows/execute",
+            post(handlers::tasks::execute_workflow),
         )
         .route(
             "/api/results/{result_id}",

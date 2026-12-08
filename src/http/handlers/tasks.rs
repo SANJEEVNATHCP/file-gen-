@@ -1,4 +1,10 @@
-use std::{sync::Arc, time::Duration};
+﻿use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::{BufRead, BufReader},
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{
     extract::{multipart::MultipartRejection, Multipart, Path, State},
@@ -8,17 +14,26 @@ use axum::{
 use serde_json::{json, Value};
 
 use crate::{
+    engines::spreadsheet_calculator,
     file_store::{created_at_unix, expires_at_unix, ResultArtifact},
     http::{
-        dto::{JobData, OutputFileDto, SuccessEnvelope, TaskDto, TaskListData},
+        dto::{
+            BatchItemResultDto, BatchProcessRequest, BatchProcessResponse, JobData, OutputFileDto,
+            SuccessEnvelope, TaskConfigurationDto, TaskDto, TaskListData, TaskPreviewDto,
+            TaskProcessRequest, TaskValidateRequest, TaskValidateResponse, WorkflowExecuteRequest,
+        },
         errors::{ApiError, ApiResult},
         state::AppState,
     },
     processing::{FileMetadata, ProcessInput, ProcessingContext, ProcessingFile},
+    processor::{ParameterFieldSpec, ProcessorMetadata},
     validation::{validate_file, FileFormat},
 };
 
-use super::{content_type_for, safe_output_name, stream_field, validate_id, validate_upload_name};
+use super::{
+    content_type_for, input_format, safe_output_name, stream_field, validate_id,
+    validate_upload_name,
+};
 
 pub async fn list(State(state): State<AppState>) -> ApiResult<Json<SuccessEnvelope<TaskListData>>> {
     let tasks = state
@@ -36,6 +51,1051 @@ pub async fn list(State(state): State<AppState>) -> ApiResult<Json<SuccessEnvelo
         TaskListData { tasks, total },
         "registered tasks retrieved",
     )))
+}
+
+pub async fn configuration(
+    State(state): State<AppState>,
+    Path(task_id): Path<String>,
+) -> ApiResult<Json<SuccessEnvelope<TaskConfigurationDto>>> {
+    validate_task_id_param(&task_id)?;
+    let processor = state.registry.get(&task_id).map_err(ApiError::from)?;
+    let config =
+        TaskConfigurationDto::from_metadata(processor.metadata(), state.config.max_file_size_bytes);
+    Ok(Json(SuccessEnvelope::new(
+        config,
+        "task configuration retrieved",
+    )))
+}
+
+pub async fn validate(
+    State(state): State<AppState>,
+    Path(task_id): Path<String>,
+    Json(body): Json<TaskValidateRequest>,
+) -> ApiResult<Json<SuccessEnvelope<TaskValidateResponse>>> {
+    validate_task_id_param(&task_id)?;
+    let processor = state.registry.get(&task_id).map_err(ApiError::from)?;
+    let meta = processor.metadata();
+
+    let requested_ids = collect_file_ids(body.input_file_id.as_deref(), &body.input_file_ids);
+    let mut field_errors = BTreeMap::new();
+    let mut warnings = Vec::new();
+    let mut artifacts = Vec::new();
+
+    if !meta.workflow_compatible {
+        warnings.push(
+            "This task requires LibreOffice (soffice) on the server and may be unavailable in this environment."
+                .to_owned(),
+        );
+    }
+
+    for id in &requested_ids {
+        validate_id(id)?;
+        let artifact = state.files.file(id).map_err(ApiError::from)?;
+        if !meta.supported_input_formats.is_empty()
+            && !meta
+                .supported_input_formats
+                .iter()
+                .any(|ext| ext.eq_ignore_ascii_case(&artifact.extension))
+        {
+            field_errors.insert(
+                "files".to_owned(),
+                format!(
+                    "Unsupported format '.{}'. Accepted: {}",
+                    artifact.extension,
+                    meta.supported_input_formats.join(", ")
+                ),
+            );
+        }
+        artifacts.push(artifact);
+    }
+
+    if !artifacts.is_empty() {
+        if artifacts.len() < meta.input_files.min_files {
+            field_errors.insert(
+                "files".to_owned(),
+                format!(
+                    "This task requires at least {} input file(s).",
+                    meta.input_files.min_files
+                ),
+            );
+        } else if artifacts.len() > meta.input_files.max_files {
+            field_errors.insert(
+                "files".to_owned(),
+                format!(
+                    "This task accepts at most {} input file(s).",
+                    meta.input_files.max_files
+                ),
+            );
+        }
+    }
+
+    let resolved_properties = validate_properties_against_schema(
+        &meta,
+        &body.properties,
+        &mut field_errors,
+        &mut warnings,
+    );
+
+    if let Some(output) = &body.output {
+        if let Some(fmt) = output.format.as_deref().filter(|s| !s.is_empty()) {
+            if !meta.supported_output_formats.is_empty()
+                && !meta
+                    .supported_output_formats
+                    .iter()
+                    .any(|allowed| allowed.eq_ignore_ascii_case(fmt))
+            {
+                field_errors.insert(
+                    "output.format".to_owned(),
+                    format!("Unsupported output format '{fmt}'."),
+                );
+            }
+        }
+    }
+
+    let preview = if let Some(first) = artifacts.first() {
+        build_preview(&state, &meta, first, &mut field_errors).await
+    } else {
+        None
+    };
+
+    let valid = field_errors.is_empty();
+    Ok(Json(SuccessEnvelope::new(
+        TaskValidateResponse {
+            valid,
+            field_errors,
+            warnings,
+            resolved_configuration: resolved_properties,
+            preview,
+        },
+        if valid {
+            "task configuration validated"
+        } else {
+            "task configuration has validation errors"
+        },
+    )))
+}
+
+pub async fn preview(
+    State(state): State<AppState>,
+    Path(task_id): Path<String>,
+    Json(body): Json<TaskValidateRequest>,
+) -> ApiResult<Json<SuccessEnvelope<TaskValidateResponse>>> {
+    let mut response = validate(State(state), Path(task_id), Json(body)).await?;
+    response.0.message = "task preview generated".to_owned();
+    Ok(response)
+}
+
+pub async fn process(
+    State(state): State<AppState>,
+    Path(task_id): Path<String>,
+    Json(body): Json<TaskProcessRequest>,
+) -> ApiResult<(StatusCode, Json<SuccessEnvelope<JobData>>)> {
+    validate_task_id_param(&task_id)?;
+    let processor = state.registry.get(&task_id).map_err(ApiError::from)?;
+    let meta = processor.metadata();
+
+    let requested_ids = collect_file_ids(body.input_file_id.as_deref(), &body.input_file_ids);
+    if requested_ids.is_empty() {
+        return Err(ApiError::bad_request(
+            "at least one input_file_id is required",
+        ));
+    }
+    if requested_ids.len() < meta.input_files.min_files {
+        return Err(ApiError::invalid_parameters(format!(
+            "this task requires at least {} input file(s)",
+            meta.input_files.min_files
+        )));
+    }
+    if requested_ids.len() > meta.input_files.max_files {
+        return Err(ApiError::invalid_parameters(format!(
+            "this task accepts at most {} input file(s)",
+            meta.input_files.max_files
+        )));
+    }
+
+    let mut field_errors = BTreeMap::new();
+    let mut warnings = Vec::new();
+    let mut parameters = validate_properties_against_schema(
+        &meta,
+        &body.properties,
+        &mut field_errors,
+        &mut warnings,
+    );
+    if let Some(first_err) = field_errors.values().next() {
+        return Err(ApiError::invalid_parameters(first_err.clone()));
+    }
+    if let Some(output) = &body.output {
+        if let Some(fmt) = output.format.as_deref().filter(|s| !s.is_empty()) {
+            if !meta.supported_output_formats.is_empty()
+                && !meta
+                    .supported_output_formats
+                    .iter()
+                    .any(|allowed| allowed.eq_ignore_ascii_case(fmt))
+            {
+                return Err(ApiError::invalid_parameters(format!(
+                    "unsupported output format '{fmt}'"
+                )));
+            }
+            if let Some(obj) = parameters.as_object_mut() {
+                if meta.parameters.iter().any(|p| p.name == "format") && !obj.contains_key("format")
+                {
+                    obj.insert("format".to_owned(), Value::String(fmt.to_owned()));
+                } else if meta.parameters.iter().any(|p| p.name == "output_format")
+                    && !obj.contains_key("output_format")
+                {
+                    obj.insert("output_format".to_owned(), Value::String(fmt.to_owned()));
+                }
+            }
+        }
+    }
+
+    let _task_permit = Arc::clone(&state.task_concurrency)
+        .acquire_owned()
+        .await
+        .map_err(|_| ApiError::service_unavailable("task concurrency limit reached"))?;
+
+    let (job_id, workspace) = state.files.new_job_dir()?;
+    let mut files = Vec::with_capacity(requested_ids.len());
+    let mut source_ids = Vec::with_capacity(requested_ids.len());
+
+    for id in &requested_ids {
+        if let Err(error) = validate_id(id) {
+            state.files.remove_job_dir(&workspace);
+            return Err(error);
+        }
+        let stored = match state.files.file(id) {
+            Ok(artifact) => artifact,
+            Err(error) => {
+                state.files.remove_job_dir(&workspace);
+                return Err(error.into());
+            }
+        };
+        if !meta.supported_input_formats.is_empty()
+            && !meta
+                .supported_input_formats
+                .iter()
+                .any(|ext| ext.eq_ignore_ascii_case(&stored.extension))
+        {
+            state.files.remove_job_dir(&workspace);
+            return Err(ApiError::unsupported_format(&stored.extension));
+        }
+        let path = workspace.join(format!("input-{}.{}", files.len(), stored.extension));
+        if tokio::fs::copy(&stored.path, &path).await.is_err() {
+            state.files.remove_job_dir(&workspace);
+            return Err(ApiError::internal());
+        }
+        files.push(ProcessingFile {
+            path,
+            metadata: FileMetadata {
+                file_name: stored.file_name,
+                content_type: Some(stored.content_type),
+                size_bytes: stored.size_bytes,
+            },
+        });
+        source_ids.push(id.clone());
+    }
+
+    let context = ProcessingContext {
+        task_id: task_id.clone(),
+        correlation_id: job_id.clone(),
+        workspace_dir: workspace.clone(),
+    };
+    let input_metadata = files.iter().map(|f| f.metadata.clone()).collect::<Vec<_>>();
+    let input = ProcessInput { files, parameters };
+    let timeout = Duration::from_secs(state.config.task_timeout_seconds);
+    let processed = tokio::time::timeout(timeout, processor.process(&context, input)).await;
+
+    let mut output = match processed {
+        Ok(Ok(output)) => output,
+        Ok(Err(error)) => {
+            state.files.remove_job_dir(&workspace);
+            return Err(error.into());
+        }
+        Err(_) => {
+            state.files.remove_job_dir(&workspace);
+            return Err(ApiError::service_unavailable("task execution timed out"));
+        }
+    };
+
+    if let Some(requested_name) = body
+        .output
+        .as_ref()
+        .and_then(|o| o.filename.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if output.files.len() == 1 {
+            let ext = output.files[0]
+                .path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("bin");
+            let safe_base = safe_output_name(requested_name);
+            let final_name = if safe_base.contains('.') {
+                safe_base
+            } else {
+                format!("{safe_base}.{ext}")
+            };
+            output.files[0].metadata.file_name = final_name;
+        }
+    }
+
+    match persist_outputs(
+        &state,
+        &workspace,
+        output,
+        &input_metadata,
+        &source_ids,
+        &task_id,
+    )
+    .await
+    {
+        Ok(data) => Ok((
+            StatusCode::ACCEPTED,
+            Json(SuccessEnvelope::new(data, "task executed")),
+        )),
+        Err(error) => {
+            state.files.remove_job_dir(&workspace);
+            Err(error)
+        }
+    }
+}
+
+pub async fn execute_workflow(
+    State(state): State<AppState>,
+    Json(body): Json<WorkflowExecuteRequest>,
+) -> ApiResult<(StatusCode, Json<SuccessEnvelope<JobData>>)> {
+    if body.steps.is_empty() || body.steps.len() > 10 {
+        return Err(ApiError::invalid_parameters(
+            "workflow must contain between 1 and 10 steps",
+        ));
+    }
+    let requested_ids = collect_file_ids(body.input_file_id.as_deref(), &body.input_file_ids);
+    if requested_ids.is_empty() {
+        return Err(ApiError::bad_request(
+            "at least one input_file_id is required",
+        ));
+    }
+
+    let _task_permit = Arc::clone(&state.task_concurrency)
+        .acquire_owned()
+        .await
+        .map_err(|_| ApiError::service_unavailable("task concurrency limit reached"))?;
+
+    let (job_id, workspace) = state.files.new_job_dir()?;
+    let mut current_files = Vec::with_capacity(requested_ids.len());
+    let mut source_ids = Vec::with_capacity(requested_ids.len());
+    let mut initial_metadata = Vec::with_capacity(requested_ids.len());
+
+    for id in &requested_ids {
+        if let Err(error) = validate_id(id) {
+            state.files.remove_job_dir(&workspace);
+            return Err(error);
+        }
+        let stored = match state.files.file(id) {
+            Ok(artifact) => artifact,
+            Err(error) => {
+                state.files.remove_job_dir(&workspace);
+                return Err(error.into());
+            }
+        };
+        let path = workspace.join(format!(
+            "input-{}.{}",
+            current_files.len(),
+            stored.extension
+        ));
+        if tokio::fs::copy(&stored.path, &path).await.is_err() {
+            state.files.remove_job_dir(&workspace);
+            return Err(ApiError::internal());
+        }
+        let meta = FileMetadata {
+            file_name: stored.file_name,
+            content_type: Some(stored.content_type),
+            size_bytes: stored.size_bytes,
+        };
+        initial_metadata.push(meta.clone());
+        current_files.push(ProcessingFile {
+            path,
+            metadata: meta,
+        });
+        source_ids.push(id.clone());
+    }
+
+    let timeout = Duration::from_secs(state.config.task_timeout_seconds);
+    let total_steps = body.steps.len();
+
+    for (step_idx, step) in body.steps.iter().enumerate() {
+        if let Err(error) = validate_task_id_param(&step.task_id) {
+            state.files.remove_job_dir(&workspace);
+            return Err(error);
+        }
+        let processor = match state.registry.get(&step.task_id) {
+            Ok(p) => p,
+            Err(error) => {
+                state.files.remove_job_dir(&workspace);
+                return Err(error.into());
+            }
+        };
+        let meta = processor.metadata();
+        if current_files.len() < meta.input_files.min_files
+            || current_files.len() > meta.input_files.max_files
+        {
+            state.files.remove_job_dir(&workspace);
+            return Err(ApiError::invalid_parameters(format!(
+                "step {} ({}) requires {}..={} input file(s), got {}",
+                step_idx + 1,
+                step.task_id,
+                meta.input_files.min_files,
+                meta.input_files.max_files,
+                current_files.len()
+            )));
+        }
+        if !meta.supported_input_formats.is_empty() {
+            for f in &current_files {
+                let ext = f
+                    .path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if !meta
+                    .supported_input_formats
+                    .iter()
+                    .any(|allowed| allowed.eq_ignore_ascii_case(&ext))
+                {
+                    state.files.remove_job_dir(&workspace);
+                    return Err(ApiError::invalid_parameters(format!(
+                        "step {} ({}) does not accept '.{ext}' input",
+                        step_idx + 1,
+                        step.task_id
+                    )));
+                }
+            }
+        }
+
+        let mut field_errors = BTreeMap::new();
+        let mut warnings = Vec::new();
+        let mut parameters = validate_properties_against_schema(
+            &meta,
+            &step.properties,
+            &mut field_errors,
+            &mut warnings,
+        );
+        if let Some(first_err) = field_errors.values().next() {
+            state.files.remove_job_dir(&workspace);
+            return Err(ApiError::invalid_parameters(format!(
+                "step {} ({}): {first_err}",
+                step_idx + 1,
+                step.task_id
+            )));
+        }
+        if let Some(fmt) = step
+            .output
+            .as_ref()
+            .and_then(|o| o.format.as_deref())
+            .filter(|s| !s.is_empty())
+        {
+            if let Some(obj) = parameters.as_object_mut() {
+                if meta.parameters.iter().any(|p| p.name == "format") && !obj.contains_key("format")
+                {
+                    obj.insert("format".to_owned(), Value::String(fmt.to_owned()));
+                } else if meta.parameters.iter().any(|p| p.name == "output_format")
+                    && !obj.contains_key("output_format")
+                {
+                    obj.insert("output_format".to_owned(), Value::String(fmt.to_owned()));
+                }
+            }
+        }
+
+        let context = ProcessingContext {
+            task_id: step.task_id.clone(),
+            correlation_id: format!("{job_id}-s{step_idx}"),
+            workspace_dir: workspace.clone(),
+        };
+        let input = ProcessInput {
+            files: current_files,
+            parameters,
+        };
+        let mut output =
+            match tokio::time::timeout(timeout, processor.process(&context, input)).await {
+                Ok(Ok(output)) => output,
+                Ok(Err(error)) => {
+                    state.files.remove_job_dir(&workspace);
+                    return Err(error.into());
+                }
+                Err(_) => {
+                    state.files.remove_job_dir(&workspace);
+                    return Err(ApiError::service_unavailable("workflow step timed out"));
+                }
+            };
+        if output.files.is_empty() {
+            state.files.remove_job_dir(&workspace);
+            return Err(ApiError::internal());
+        }
+
+        let last_task_id = step.task_id.clone();
+        if step_idx + 1 == total_steps {
+            if let Some(requested_name) = step
+                .output
+                .as_ref()
+                .and_then(|o| o.filename.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if output.files.len() == 1 {
+                    let ext = output.files[0]
+                        .path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("bin");
+                    let safe_base = safe_output_name(requested_name);
+                    output.files[0].metadata.file_name = if safe_base.contains('.') {
+                        safe_base
+                    } else {
+                        format!("{safe_base}.{ext}")
+                    };
+                }
+            }
+            return match persist_outputs(
+                &state,
+                &workspace,
+                output,
+                &initial_metadata,
+                &source_ids,
+                &last_task_id,
+            )
+            .await
+            {
+                Ok(data) => Ok((
+                    StatusCode::ACCEPTED,
+                    Json(SuccessEnvelope::new(data, "workflow executed")),
+                )),
+                Err(error) => {
+                    state.files.remove_job_dir(&workspace);
+                    Err(error)
+                }
+            };
+        }
+        current_files = output.files;
+    }
+
+    state.files.remove_job_dir(&workspace);
+    Err(ApiError::internal())
+}
+
+pub async fn process_batch(
+    State(state): State<AppState>,
+    Path(task_id): Path<String>,
+    Json(body): Json<BatchProcessRequest>,
+) -> ApiResult<(StatusCode, Json<SuccessEnvelope<BatchProcessResponse>>)> {
+    validate_task_id_param(&task_id)?;
+    let _ = state.registry.get(&task_id).map_err(ApiError::from)?;
+    if body.items.is_empty() || body.items.len() > 50 {
+        return Err(ApiError::invalid_parameters(
+            "batch must contain between 1 and 50 items",
+        ));
+    }
+
+    let mut results = Vec::with_capacity(body.items.len());
+    let mut succeeded_result_ids = Vec::new();
+    let mut succeeded_count = 0usize;
+    let mut failed_count = 0usize;
+
+    for item in body.items {
+        validate_id(&item.file_id)?;
+        let file_name = state
+            .files
+            .file(&item.file_id)
+            .map(|a| a.file_name)
+            .unwrap_or_else(|_| item.file_id.clone());
+
+        let merged_props = merge_json_objects(&body.shared_properties, item.properties.as_ref());
+        let output = item.output.or_else(|| {
+            body.shared_output
+                .as_ref()
+                .map(|o| crate::http::dto::TaskOutputOptions {
+                    format: o.format.clone(),
+                    filename: o.filename.clone(),
+                })
+        });
+        let single_req = TaskProcessRequest {
+            input_file_id: Some(item.file_id.clone()),
+            input_file_ids: Vec::new(),
+            properties: merged_props,
+            output,
+        };
+        match process(
+            State(state.clone()),
+            Path(task_id.clone()),
+            Json(single_req),
+        )
+        .await
+        {
+            Ok((_, Json(env))) => {
+                let job = env.data;
+                succeeded_count += 1;
+                succeeded_result_ids.extend(job.result_ids.clone());
+                results.push(BatchItemResultDto {
+                    file_id: item.file_id,
+                    file_name,
+                    status: "completed",
+                    download_url: job.download_urls.first().cloned(),
+                    result_id: Some(job.result_id),
+                    outputs: job.outputs,
+                    error: None,
+                });
+            }
+            Err(err) => {
+                failed_count += 1;
+                results.push(BatchItemResultDto {
+                    file_id: item.file_id,
+                    file_name,
+                    status: "failed",
+                    result_id: None,
+                    download_url: None,
+                    outputs: Vec::new(),
+                    error: Some(err.to_string()),
+                });
+            }
+        }
+    }
+
+    let mut bundle_result_id = None;
+    let mut bundle_download_url = None;
+    if body.bundle_zip && !succeeded_result_ids.is_empty() {
+        if let Ok(bundle) = create_batch_zip_bundle(&state, &task_id, &succeeded_result_ids).await {
+            bundle_download_url = bundle.download_urls.first().cloned();
+            bundle_result_id = Some(bundle.result_id);
+        }
+    }
+
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(SuccessEnvelope::new(
+            BatchProcessResponse {
+                task_id,
+                total_count: results.len(),
+                succeeded_count,
+                failed_count,
+                results,
+                bundle_result_id,
+                bundle_download_url,
+            },
+            "batch processed",
+        )),
+    ))
+}
+
+fn merge_json_objects(base: &Value, overlay: Option<&Value>) -> Value {
+    let mut map = base.as_object().cloned().unwrap_or_default();
+    if let Some(extra) = overlay.and_then(Value::as_object) {
+        for (k, v) in extra {
+            map.insert(k.clone(), v.clone());
+        }
+    }
+    Value::Object(map)
+}
+
+async fn create_batch_zip_bundle(
+    state: &AppState,
+    task_id: &str,
+    result_ids: &[String],
+) -> ApiResult<JobData> {
+    let (_, workspace) = state.files.new_job_dir()?;
+    let mut source_paths = Vec::with_capacity(result_ids.len());
+    let mut input_meta = Vec::with_capacity(result_ids.len());
+    for rid in result_ids {
+        if let Ok(artifact) = state.files.result(rid) {
+            input_meta.push(FileMetadata {
+                file_name: artifact.file_name.clone(),
+                content_type: Some(artifact.content_type.clone()),
+                size_bytes: artifact.size_bytes,
+            });
+            source_paths.push((artifact.path, artifact.file_name));
+        }
+    }
+    if source_paths.is_empty() {
+        state.files.remove_job_dir(&workspace);
+        return Err(ApiError::bad_request("no completed outputs to bundle"));
+    }
+    let zip_path = workspace.join("batch-results.zip");
+    let zip_path_clone = zip_path.clone();
+    let written = tokio::task::spawn_blocking(move || -> std::io::Result<u64> {
+        let out_file = File::create(&zip_path_clone)?;
+        let mut writer = zip::ZipWriter::new(out_file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        let mut used_names = std::collections::HashSet::new();
+        for (idx, (src, raw_name)) in source_paths.into_iter().enumerate() {
+            let mut name = safe_output_name(&raw_name);
+            if !used_names.insert(name.clone()) {
+                name = format!("{idx}-{name}");
+                used_names.insert(name.clone());
+            }
+            writer.start_file(name, options)?;
+            let mut f = File::open(&src)?;
+            std::io::copy(&mut f, &mut writer)?;
+        }
+        writer.finish()?;
+        Ok(std::fs::metadata(&zip_path_clone)?.len())
+    })
+    .await
+    .map_err(|_| ApiError::internal())?
+    .map_err(|_| ApiError::internal())?;
+
+    let output = crate::processing::ProcessOutput {
+        files: vec![ProcessingFile {
+            path: zip_path,
+            metadata: FileMetadata {
+                file_name: "batch-results.zip".to_owned(),
+                content_type: Some("application/zip".to_owned()),
+                size_bytes: written,
+            },
+        }],
+    };
+    let source_ids: Vec<String> = result_ids.to_vec();
+    persist_outputs(state, &workspace, output, &input_meta, &source_ids, task_id).await
+}
+
+fn validate_task_id_param(task_id: &str) -> ApiResult<()> {
+    if task_id.is_empty()
+        || task_id.len() > 64
+        || !task_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err(ApiError::bad_request("task ID is invalid"));
+    }
+    Ok(())
+}
+
+fn collect_file_ids(single: Option<&str>, many: &[String]) -> Vec<String> {
+    let mut ids = Vec::new();
+    if let Some(id) = single.map(str::trim).filter(|s| !s.is_empty()) {
+        ids.push(id.to_owned());
+    }
+    for id in many {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && !ids.iter().any(|existing| existing == trimmed) {
+            ids.push(trimmed.to_owned());
+        }
+    }
+    ids
+}
+
+fn validate_properties_against_schema(
+    meta: &ProcessorMetadata,
+    raw: &Value,
+    field_errors: &mut BTreeMap<String, String>,
+    warnings: &mut Vec<String>,
+) -> Value {
+    let mut resolved = serde_json::Map::new();
+    let input_obj = raw.as_object();
+    if !raw.is_null() && input_obj.is_none() {
+        field_errors.insert(
+            "properties".to_owned(),
+            "properties must be a JSON object".to_owned(),
+        );
+        return Value::Object(resolved);
+    }
+
+    for spec in &meta.parameters {
+        if let Some(cond) = &spec.visible_when {
+            let actual = input_obj
+                .and_then(|o| o.get(cond.key))
+                .or_else(|| meta.default_configuration.get(cond.key));
+            if actual != Some(&cond.equals) {
+                continue;
+            }
+        }
+
+        let val = input_obj
+            .and_then(|o| o.get(spec.name))
+            .filter(|v| !v.is_null());
+
+        let Some(val) = val else {
+            if spec.required {
+                field_errors.insert(spec.name.to_owned(), format!("{} is required.", spec.label));
+            } else if let Some(def) = &spec.default_value {
+                resolved.insert(spec.name.to_owned(), def.clone());
+            }
+            continue;
+        };
+
+        if let Err(msg) = validate_single_field(meta.task_id, spec, val) {
+            field_errors.insert(spec.name.to_owned(), msg);
+        } else {
+            resolved.insert(spec.name.to_owned(), val.clone());
+        }
+    }
+
+    if meta.task_id == "image.compress" && input_obj.and_then(|o| o.get("quality")).is_some() {
+        warnings.push(
+            "Quality setting applies to JPEG images; PNG and WebP use lossless compression."
+                .to_owned(),
+        );
+    }
+
+    Value::Object(resolved)
+}
+
+fn validate_single_field(
+    task_id: &str,
+    spec: &ParameterFieldSpec,
+    val: &Value,
+) -> Result<(), String> {
+    if !spec.allowed_values.is_empty() {
+        let as_str = match val {
+            Value::String(s) => s.clone(),
+            Value::Number(n) => n.to_string(),
+            _ => {
+                return Err(format!(
+                    "{} must be one of the allowed options.",
+                    spec.label
+                ))
+            }
+        };
+        if !spec
+            .allowed_values
+            .iter()
+            .any(|allowed| *allowed == as_str || (*allowed == "\\t" && as_str == "\t"))
+        {
+            return Err(format!(
+                "{} must be one of: {}.",
+                spec.label,
+                spec.allowed_values.join(", ")
+            ));
+        }
+    }
+
+    match spec.kind {
+        "boolean" => {
+            if !val.is_boolean() {
+                return Err(format!("{} must be true or false.", spec.label));
+            }
+        }
+        "integer" => {
+            let Some(n) = val.as_i64() else {
+                return Err(format!("{} must be a whole number.", spec.label));
+            };
+            if let Some(min) = spec.min {
+                if n < min {
+                    return Err(format!("{} must be at least {min}.", spec.label));
+                }
+            }
+            if let Some(max) = spec.max {
+                if n > max {
+                    return Err(format!("{} must be at most {max}.", spec.label));
+                }
+            }
+        }
+        "integer[]" => {
+            let Some(arr) = val.as_array() else {
+                return Err(format!("{} must be a list of page numbers.", spec.label));
+            };
+            if arr.is_empty() || arr.iter().any(|v| v.as_i64().is_none_or(|n| n < 1)) {
+                return Err(format!(
+                    "{} must contain positive 1-based page numbers.",
+                    spec.label
+                ));
+            }
+        }
+        "array<string|integer>" => {
+            let Some(arr) = val.as_array() else {
+                return Err(format!("{} must be a list of columns.", spec.label));
+            };
+            if arr.is_empty() {
+                return Err(format!("{} must contain at least one item.", spec.label));
+            }
+        }
+        "array<[integer, integer]>" => {
+            let Some(arr) = val.as_array() else {
+                return Err(format!(
+                    "{} must be a list of [start, end] ranges.",
+                    spec.label
+                ));
+            };
+            if arr.is_empty()
+                || arr.iter().any(|r| {
+                    r.as_array().is_none_or(|pair| {
+                        pair.len() != 2
+                            || pair[0].as_i64().is_none_or(|s| s < 1)
+                            || pair[1]
+                                .as_i64()
+                                .is_none_or(|e| e < pair[0].as_i64().unwrap_or(0))
+                    })
+                })
+            {
+                return Err(format!(
+                    "{} must contain valid ordered [start, end] ranges.",
+                    spec.label
+                ));
+            }
+        }
+        "object<string, string>" => {
+            let Some(obj) = val.as_object() else {
+                return Err(format!("{} must be a key-value map.", spec.label));
+            };
+            if obj.is_empty() {
+                return Err(format!("{} must contain at least one rename.", spec.label));
+            }
+        }
+        "string" => {
+            let Some(s) = val.as_str() else {
+                return Err(format!("{} must be a string.", spec.label));
+            };
+            if spec.required && s.trim().is_empty() {
+                return Err(format!("{} cannot be empty.", spec.label));
+            }
+            if matches!(spec.name, "color" | "background")
+                && !(s.len() == 7
+                    && s.starts_with('#')
+                    && s[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                return Err(format!("{} must be a hex color like #FFFFFF.", spec.label));
+            }
+            if task_id == "pdf.protect" && !(8..=127).contains(&s.len()) {
+                return Err("Password must be 8 to 127 bytes.".to_owned());
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+async fn build_preview(
+    state: &AppState,
+    meta: &ProcessorMetadata,
+    artifact: &crate::file_store::FileArtifact,
+    field_errors: &mut BTreeMap<String, String>,
+) -> Option<TaskPreviewDto> {
+    let ext = artifact.extension.to_ascii_lowercase();
+    let path = artifact.path.clone();
+    let category = meta.category;
+    let task_id = meta.task_id;
+
+    if matches!(ext.as_str(), "xlsx" | "xls" | "csv") {
+        let mut sheet_meta = artifact.spreadsheet_metadata.clone();
+        if sheet_meta.is_none() {
+            if let Some(fmt) = FileFormat::from_extension(&ext).and_then(input_format) {
+                sheet_meta = spreadsheet_calculator::inspect_file(
+                    path.clone(),
+                    fmt,
+                    true,
+                    Arc::clone(&state.spreadsheet_concurrency),
+                )
+                .await
+                .ok();
+            }
+        }
+        if let Some(sm) = sheet_meta {
+            let worksheets: Vec<String> = sm.worksheets.iter().map(|w| w.name.clone()).collect();
+            let first = sm.worksheets.first();
+            let row_count = first.map_or(0, |w| w.data_rows);
+            let column_count = first.map_or(0, |w| w.columns.len());
+            let columns: Vec<String> = first
+                .map(|w| w.columns.iter().filter_map(|c| c.header.clone()).collect())
+                .unwrap_or_default();
+            return Some(TaskPreviewDto {
+                summary: format!(
+                    "{} worksheet(s), {} rows Ã— {} columns",
+                    worksheets.len(),
+                    row_count,
+                    column_count
+                ),
+                approximate: false,
+                row_count: Some(row_count),
+                column_count: Some(column_count),
+                worksheets,
+                columns,
+                ..Default::default()
+            });
+        }
+    }
+
+    let inspected =
+        tokio::task::spawn_blocking(move || -> Result<Option<TaskPreviewDto>, String> {
+            match (category, ext.as_str()) {
+                ("pdf", "pdf") => {
+                    let doc = lopdf::Document::load(&path)
+                        .map_err(|e| format!("Invalid PDF file: {e}"))?;
+                    let pages = doc.get_pages().len();
+                    Ok(Some(TaskPreviewDto {
+                        summary: format!("PDF document Â· {pages} page(s)"),
+                        approximate: false,
+                        page_count: Some(pages),
+                        ..Default::default()
+                    }))
+                }
+                ("image", _) | ("pdf", "png" | "jpg" | "jpeg" | "webp") => {
+                    let reader = image::ImageReader::open(&path)
+                        .map_err(|e| format!("Could not open image: {e}"))?
+                        .with_guessed_format()
+                        .map_err(|e| format!("Unsupported image data: {e}"))?;
+                    let (w, h) = reader
+                        .into_dimensions()
+                        .map_err(|e| format!("Invalid image dimensions: {e}"))?;
+                    Ok(Some(TaskPreviewDto {
+                        summary: format!("Image dimensions: {w} Ã— {h} px"),
+                        approximate: false,
+                        width: Some(w),
+                        height: Some(h),
+                        ..Default::default()
+                    }))
+                }
+                ("archive", "zip") => {
+                    let file = File::open(&path).map_err(|e| format!("Cannot read ZIP: {e}"))?;
+                    let archive = zip::ZipArchive::new(file)
+                        .map_err(|e| format!("Invalid ZIP archive: {e}"))?;
+                    let count = archive.len();
+                    Ok(Some(TaskPreviewDto {
+                        summary: format!("ZIP archive Â· {count} entry(ies)"),
+                        approximate: false,
+                        entry_count: Some(count),
+                        ..Default::default()
+                    }))
+                }
+                ("text", "txt") => {
+                    let file = File::open(&path).map_err(|e| format!("Cannot read text: {e}"))?;
+                    let lines = BufReader::new(file).lines().count();
+                    Ok(Some(TaskPreviewDto {
+                        summary: format!("UTF-8 text file Â· {lines} line(s)"),
+                        approximate: false,
+                        line_count: Some(lines),
+                        ..Default::default()
+                    }))
+                }
+                ("word", "docx") | ("powerpoint", "pptx") => {
+                    let file =
+                        File::open(&path).map_err(|e| format!("Cannot read document: {e}"))?;
+                    let archive = zip::ZipArchive::new(file)
+                        .map_err(|e| format!("Invalid Office file: {e}"))?;
+                    Ok(Some(TaskPreviewDto {
+                        summary: format!(
+                            "{} package verified ({} parts)",
+                            ext.to_uppercase(),
+                            archive.len()
+                        ),
+                        approximate: true,
+                        ..Default::default()
+                    }))
+                }
+                _ => {
+                    let _ = task_id;
+                    Ok(None)
+                }
+            }
+        })
+        .await;
+
+    match inspected {
+        Ok(Ok(preview)) => preview,
+        Ok(Err(err_msg)) => {
+            field_errors.insert("files".to_owned(), err_msg);
+            None
+        }
+        Err(_) => None,
+    }
 }
 
 pub async fn execute(

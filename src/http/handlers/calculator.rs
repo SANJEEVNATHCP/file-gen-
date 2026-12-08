@@ -74,6 +74,7 @@ pub async fn calculate(
         output_path.clone(),
         request.output.format,
         output.worksheet.clone(),
+        true,
         0,
         request.output.preview_limit,
         Arc::clone(&state.spreadsheet_concurrency),
