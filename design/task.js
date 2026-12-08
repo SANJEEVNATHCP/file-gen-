@@ -53,6 +53,12 @@
   const propertiesPanel = document.getElementById("properties-panel");
   const propertiesCollapse = document.getElementById("properties-collapse");
   const propertiesForm = document.getElementById("properties-form");
+  const pdfInfoCard = document.getElementById("pdf-selection-info-card");
+  const pdfInfoTotal = document.getElementById("pdf-info-total");
+  const pdfInfoSelected = document.getElementById("pdf-info-selected");
+  const pdfInfoUnselected = document.getElementById("pdf-info-unselected");
+  const pdfInfoFormat = document.getElementById("pdf-info-format");
+  const pdfInfoEstSize = document.getElementById("pdf-info-est-size");
   const panelUndoBtn = document.getElementById("panel-undo-btn");
   const presetsBar = document.getElementById("presets-bar");
   const presetSelect = document.getElementById("preset-select");
@@ -108,6 +114,10 @@
   let executionMode = "single"; // "single" | "chain" | "batch"
   let chainSteps = [];
   let nextChainStepId = 0;
+  let validateRequestSeq = 0;
+  let validateAbortController = null;
+  let previewRequestSeq = 0;
+  let previewAbortController = null;
 
   function setupMobileNav() {
     if (!mobileNavToggle || !mobileMenu || !mobileMenuClose) return;
@@ -516,7 +526,9 @@
       input.type = field.name === "password" ? "password" : "text";
       input.id = fieldId;
       input.name = field.name;
-      if (field.kind === "integer[]" || uiType === "page_range") {
+      if (field.placeholder) {
+        input.placeholder = field.placeholder;
+      } else if (field.kind === "integer[]" || uiType === "page_range") {
         input.placeholder = "e.g. 1, 2, 3";
       } else if (field.kind === "array<[integer, integer]>") {
         input.placeholder = "e.g. 1-2, 3-4";
@@ -619,10 +631,24 @@
         nameInput.type = "text";
         nameInput.id = "prop-output-filename";
         nameInput.placeholder = "Leave blank for automatic name";
+        const nameError = document.createElement("p");
+        nameError.className = "prop-error";
+        nameError.id = "prop-output-filename-error";
+        nameError.hidden = true;
+        nameInput.addEventListener("input", () => {
+          const invalid = /[\\/:*?"<>|\x00-\x1f]/.test(nameInput.value);
+          if (invalid) {
+            nameError.textContent = "Filename cannot contain / \\ : * ? \" < > | characters.";
+            nameError.hidden = false;
+          } else {
+            nameError.textContent = "";
+            nameError.hidden = true;
+          }
+        });
         const nameHelp = document.createElement("p");
         nameHelp.className = "prop-help";
-        nameHelp.textContent = "Customizes the downloaded filename when a single file is produced.";
-        nameWrap.append(nameLabel, nameInput, nameHelp);
+        nameHelp.textContent = "Preserves original name by default; extension is added automatically.";
+        nameWrap.append(nameLabel, nameInput, nameError, nameHelp);
         group.append(nameWrap);
       }
       propertiesForm.append(group);
@@ -767,6 +793,13 @@
       } else {
         wrapper.hidden = false;
       }
+      const isDisabled = Boolean(
+        f.disabledWhen && String(currentValues[f.disabledWhen.key]) === String(f.disabledWhen.equals)
+      );
+      wrapper.dataset.disabled = isDisabled ? "1" : "0";
+      wrapper.querySelectorAll("input, select, textarea, button").forEach((el) => {
+        el.disabled = isDisabled;
+      });
     });
   }
 
@@ -782,7 +815,7 @@
         errorEl.hidden = true;
         errorEl.textContent = "";
       }
-      if (wrapper && wrapper.hidden) continue;
+      if (wrapper && (wrapper.hidden || wrapper.dataset.disabled === "1")) continue;
 
       const rawVal = getRawFieldValue(field);
       if (field.kind === "boolean") {
@@ -976,20 +1009,25 @@
     const readyIds = selectedFiles.filter((f) => f.fileId).map((f) => f.fileId);
     const props = collectAndValidateParameters(false) || {};
 
+    const seq = (validateRequestSeq += 1);
+    if (validateAbortController) validateAbortController.abort();
+    validateAbortController = new AbortController();
+
     try {
       const res = await fetch(`${apiBase}/api/tasks/${encodeURIComponent(taskConfig.taskId)}/validate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: validateAbortController.signal,
         body: JSON.stringify({
           inputFileIds: readyIds,
           properties: props
         })
       });
-      if (!res.ok) return;
+      if (seq !== validateRequestSeq || !res.ok) return;
       const json = await res.json();
-      if (!json?.success || !json.data) return;
+      if (seq !== validateRequestSeq || !json?.success || !json.data) return;
 
-      const { preview, warnings, fieldErrors } = json.data;
+      const { valid, preview, warnings, fieldErrors } = json.data;
       if (preview) {
         previewCard.hidden = false;
         previewApproxBadge.hidden = !preview.approximate;
@@ -1018,8 +1056,69 @@
       } else if (Array.isArray(warnings) && warnings.length > 0) {
         setStatus(warnings[0], "warning");
       }
-    } catch {
-      // non-fatal preview/validation error
+
+      if (valid && readyIds.length > 0) {
+        runTransformationPreview(readyIds, props);
+      }
+    } catch (err) {
+      if (err?.name === "AbortError") return;
+    }
+  }
+
+  async function runTransformationPreview(readyIds, props) {
+    if (!taskConfig || availabilityState !== "available" || readyIds.length === 0) return;
+    const seq = (previewRequestSeq += 1);
+    if (previewAbortController) previewAbortController.abort();
+    previewAbortController = new AbortController();
+
+    try {
+      const outputFormatControl = document.getElementById("prop-format") || document.getElementById("prop-output_format");
+      const outFmt = outputFormatControl ? outputFormatControl.value : "";
+      const res = await fetch(`${apiBase}/api/tasks/${encodeURIComponent(taskConfig.taskId)}/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: previewAbortController.signal,
+        body: JSON.stringify({
+          inputFileIds: readyIds,
+          properties: props,
+          output: outFmt ? { format: outFmt } : undefined
+        })
+      });
+      if (seq !== previewRequestSeq || !res.ok) return;
+      const json = await res.json();
+      if (seq !== previewRequestSeq || !json?.success || !json.data?.preview) return;
+      const p = json.data.preview;
+      previewCard.hidden = false;
+      previewApproxBadge.hidden = !p.approximate;
+      previewSummaryText.textContent = p.summary || p.limitationReason || "";
+      previewTagsEl.replaceChildren();
+
+      if (p.previewDataUrl) {
+        const img = document.createElement("img");
+        img.src = p.previewDataUrl;
+        img.alt = "Transformed output preview";
+        img.className = "output-preview-thumb";
+        previewTagsEl.append(img);
+      } else if (p.previewText) {
+        const pre = document.createElement("pre");
+        pre.className = "output-preview-text";
+        pre.textContent = p.previewText;
+        previewTagsEl.append(pre);
+      } else if (Array.isArray(p.previewRows) && p.previewRows.length > 0) {
+        const note = document.createElement("span");
+        note.className = "preview-tag";
+        note.textContent = p.removedCount != null
+          ? `After preview: ${p.afterRowCount} rows (${p.removedCount} removed)`
+          : `After preview: ${p.afterRowCount} rows`;
+        previewTagsEl.append(note);
+      } else if (p.limitationReason && !p.supported) {
+        const note = document.createElement("span");
+        note.className = "preview-tag";
+        note.textContent = p.limitationReason;
+        previewTagsEl.append(note);
+      }
+    } catch (err) {
+      if (err?.name === "AbortError") return;
     }
   }
 
@@ -1265,7 +1364,20 @@
     }
 
     const outputFilenameInput = document.getElementById("prop-output-filename");
-    const outputFilename = outputFilenameInput ? outputFilenameInput.value.trim() : "";
+    const rawOutputFilename = outputFilenameInput ? outputFilenameInput.value.trim() : "";
+    if (rawOutputFilename && /[\\/:*?"<>|\x00-\x1f]/.test(rawOutputFilename)) {
+      const errEl = document.getElementById("prop-output-filename-error");
+      if (errEl) {
+        errEl.textContent = "Filename cannot contain / \\ : * ? \" < > | characters.";
+        errEl.hidden = false;
+      }
+      setStatus("Please remove invalid characters from the output filename.", "error");
+      return;
+    }
+    let outputFilename = rawOutputFilename;
+    if (outputFilename && inspectedFile?.kind === "pdf" && !/\.pdf$/i.test(outputFilename) && !(taskConfig.outputFormats || []).some((f) => f !== "pdf")) {
+      outputFilename = `${outputFilename}.pdf`;
+    }
 
     isProcessing = true;
     retryButton.hidden = true;
@@ -1348,6 +1460,10 @@
       if (json.data.kind === "pdf") {
         selectedPages = (json.data.pages || []).map((p) => p.pageNumber);
       }
+      const outNameInput = document.getElementById("prop-output-filename");
+      if (outNameInput && !outNameInput.value.trim() && json.data.fileName) {
+        outNameInput.value = json.data.fileName;
+      }
       if (json.data.kind === "archive") {
         selectedArchiveEntries = new Set((json.data.entries || []).filter((e) => !e.isDir).map((e) => e.path));
       }
@@ -1363,11 +1479,15 @@
       visualPreviewPanel.hidden = true;
       visualPreviewStage.replaceChildren();
       visualPreviewToolbar.replaceChildren();
+      if (pdfInfoCard) pdfInfoCard.hidden = true;
       return;
     }
     visualPreviewPanel.hidden = false;
     visualPreviewToolbar.replaceChildren();
     visualPreviewStage.replaceChildren();
+    if (pdfInfoCard && inspectedFile.kind !== "pdf") {
+      pdfInfoCard.hidden = true;
+    }
 
     const data = inspectedFile;
     if (data.kind === "pdf") {
@@ -1394,73 +1514,236 @@
   function syncPagesToForm() {
     const pagesInput = document.getElementById("prop-pages");
     const orderInput = document.getElementById("prop-order");
-    if (pagesInput && selectedPages.length > 0) {
-      pagesInput.value = selectedPages.join(", ");
-      onPropertyChanged();
+    const serialized = selectedPages.join(", ");
+    let changed = false;
+    if (pagesInput && pagesInput.value !== serialized) {
+      pagesInput.value = serialized;
+      changed = true;
     }
-    if (orderInput && selectedPages.length > 0) {
-      orderInput.value = selectedPages.join(", ");
-      onPropertyChanged();
+    if (orderInput && orderInput.value !== serialized) {
+      orderInput.value = serialized;
+      changed = true;
+    }
+    if (changed) onPropertyChanged();
+    updatePdfInfoPanel(inspectedFile);
+  }
+
+  function updatePdfInfoPanel(data) {
+    if (!pdfInfoCard || !data || data.kind !== "pdf") return;
+    const total = data.pageCount || (data.pages ? data.pages.length : 0);
+    const selectedCount = selectedPages.length;
+    const unselectedCount = Math.max(0, total - selectedCount);
+    pdfInfoCard.hidden = false;
+    if (pdfInfoTotal) pdfInfoTotal.textContent = String(total);
+    if (pdfInfoSelected) {
+      pdfInfoSelected.textContent = selectedCount > 0 ? `${selectedCount} (${formatCompactPages(selectedPages)})` : "0 (none)";
+    }
+    if (pdfInfoUnselected) pdfInfoUnselected.textContent = String(unselectedCount);
+    if (pdfInfoFormat) {
+      const outFmts = taskConfig?.outputFormats || ["pdf"];
+      pdfInfoFormat.textContent = outFmts.map((f) => String(f).toUpperCase()).join(" / ") || "PDF";
+    }
+    if (pdfInfoEstSize) {
+      if (total > 0 && selectedCount > 0 && data.sizeBytes > 0) {
+        const estBytes = Math.max(1024, Math.round((data.sizeBytes * selectedCount) / total));
+        pdfInfoEstSize.textContent = `~${formatSize(estBytes)}`;
+      } else {
+        pdfInfoEstSize.textContent = "—";
+      }
     }
   }
 
-  function renderPdfPreview(data) {
-    const pages = data.pages || [];
-    visualPreviewSubtitle.textContent = `${data.fileName} · ${data.pageCount || pages.length} page(s) · Click pages to select`;
+  function formatCompactPages(nums) {
+    if (!nums || nums.length === 0) return "";
+    if (nums.length <= 6) return nums.join(", ");
+    return `${nums.slice(0, 5).join(", ")}, … (${nums.length})`;
+  }
 
-    const addBtn = (label, handler, active = false) => {
+  function updatePdfSelectionInPlace(data) {
+    const selectedSet = new Set(selectedPages);
+    const cards = visualPreviewStage.querySelectorAll(".pdf-thumb-card");
+    cards.forEach((card) => {
+      const pageNum = Number(card.dataset.pageNumber);
+      const isSelected = selectedSet.has(pageNum);
+      card.classList.toggle("is-selected", isSelected);
+      card.setAttribute("aria-pressed", String(isSelected));
+      const check = card.querySelector(".pdf-thumb-check");
+      if (check) check.hidden = !isSelected;
+    });
+    syncPagesToForm();
+  }
+
+  function renderPdfPreview(data) {
+    visualPreviewToolbar.replaceChildren();
+    visualPreviewStage.replaceChildren();
+
+    const pages = data.pages || [];
+    const totalPages = data.pageCount || pages.length;
+    visualPreviewSubtitle.textContent = `${data.fileName} · ${totalPages} page(s) · Click thumbnails to select`;
+
+    const zoomGroup = document.createElement("div");
+    zoomGroup.className = "pdf-toolbar-group";
+    zoomGroup.setAttribute("role", "group");
+    zoomGroup.setAttribute("aria-label", "Zoom controls");
+
+    const zoomButtons = [];
+    [1, 1.35, 1.75].forEach((z) => {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = `preview-tool-btn${active ? " is-active" : ""}`;
+      b.className = `preview-tool-btn${pdfZoom === z ? " is-active" : ""}`;
+      b.textContent = `${Math.round(z * 100)}%`;
+      b.setAttribute("aria-pressed", String(pdfZoom === z));
+      b.addEventListener("click", () => {
+        if (pdfZoom === z) return;
+        pdfZoom = z;
+        zoomButtons.forEach((btn) => {
+          const active = btn === b;
+          btn.classList.toggle("is-active", active);
+          btn.setAttribute("aria-pressed", String(active));
+        });
+        const gridEl = visualPreviewStage.querySelector(".pdf-thumb-grid");
+        if (gridEl) {
+          gridEl.style.setProperty("--pdf-thumb-min", `${Math.round(136 * pdfZoom)}px`);
+          const targetW = Math.round(240 * pdfZoom);
+          gridEl.querySelectorAll("img[data-thumb-url]").forEach((img) => {
+            if (img.dataset.loaded === "1") {
+              img.src = `${apiBase}${img.dataset.thumbUrl}?width=${targetW}`;
+            } else {
+              img.dataset.targetWidth = String(targetW);
+            }
+          });
+        }
+      });
+      zoomButtons.push(b);
+      zoomGroup.append(b);
+    });
+
+    const selectGroup = document.createElement("div");
+    selectGroup.className = "pdf-toolbar-group";
+    selectGroup.setAttribute("role", "group");
+    selectGroup.setAttribute("aria-label", "Page selection controls");
+
+    const addSelectBtn = (label, handler) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "preview-tool-btn";
       b.textContent = label;
       b.addEventListener("click", handler);
-      visualPreviewToolbar.append(b);
+      selectGroup.append(b);
     };
 
-    [1, 1.35, 1.75].forEach((z) => {
-      addBtn(`${Math.round(z * 100)}%`, () => {
-        pdfZoom = z;
-        renderPdfPreview(data);
-      }, pdfZoom === z);
-    });
-    addBtn("All", () => {
+    const isReorder = taskConfig?.taskId === "pdf.reorder_pages";
+    addSelectBtn("All", () => {
       selectedPages = pages.map((p) => p.pageNumber);
-      syncPagesToForm();
-      renderPdfPreview(data);
+      if (isReorder) renderPdfPreview(data);
+      else updatePdfSelectionInPlace(data);
     });
-    addBtn("Odd", () => {
+    addSelectBtn("Odd", () => {
       selectedPages = pages.map((p) => p.pageNumber).filter((n) => n % 2 === 1);
-      syncPagesToForm();
-      renderPdfPreview(data);
+      if (isReorder) renderPdfPreview(data);
+      else updatePdfSelectionInPlace(data);
     });
-    addBtn("Even", () => {
+    addSelectBtn("Even", () => {
       selectedPages = pages.map((p) => p.pageNumber).filter((n) => n % 2 === 0);
-      syncPagesToForm();
-      renderPdfPreview(data);
+      if (isReorder) renderPdfPreview(data);
+      else updatePdfSelectionInPlace(data);
     });
-    addBtn("Reverse", () => {
-      selectedPages = [...selectedPages].reverse();
-      syncPagesToForm();
-      renderPdfPreview(data);
+    addSelectBtn("Reverse", () => {
+      if (isReorder) {
+        selectedPages = [...selectedPages].reverse();
+        renderPdfPreview(data);
+      } else {
+        const current = new Set(selectedPages);
+        selectedPages = pages.map((p) => p.pageNumber).filter((n) => !current.has(n));
+        updatePdfSelectionInPlace(data);
+      }
     });
+    addSelectBtn("Clear Selection", () => {
+      selectedPages = [];
+      if (isReorder) renderPdfPreview(data);
+      else updatePdfSelectionInPlace(data);
+    });
+
+    visualPreviewToolbar.append(zoomGroup, selectGroup);
 
     const grid = document.createElement("div");
     grid.className = "pdf-thumb-grid";
-    grid.style.setProperty("--pdf-thumb-min", `${Math.round(128 * pdfZoom)}px`);
+    grid.style.setProperty("--pdf-thumb-min", `${Math.round(136 * pdfZoom)}px`);
 
-    const orderedList = taskConfig?.taskId === "pdf.reorder_pages"
+    const orderedList = isReorder
       ? selectedPages.map((num) => pages.find((p) => p.pageNumber === num)).filter(Boolean)
       : pages;
 
+    const targetWidth = Math.round(240 * pdfZoom);
+    let observer = null;
+    if ("IntersectionObserver" in window) {
+      observer = new IntersectionObserver((entries, obs) => {
+        entries.forEach((entry) => {
+          if (!entry.isIntersecting) return;
+          const img = entry.target;
+          if (img.dataset.thumbUrl && img.dataset.loaded !== "1") {
+            const w = img.dataset.targetWidth || String(targetWidth);
+            img.src = `${apiBase}${img.dataset.thumbUrl}?width=${w}`;
+            img.dataset.loaded = "1";
+          }
+          obs.unobserve(img);
+        });
+      }, { root: grid, rootMargin: "220px" });
+    }
+
+    const selectedSet = new Set(selectedPages);
     orderedList.forEach((p, idx) => {
-      const isSelected = selectedPages.includes(p.pageNumber);
+      const isSelected = selectedSet.has(p.pageNumber);
       const card = document.createElement("div");
       card.className = `pdf-thumb-card${isSelected ? " is-selected" : ""}`;
+      card.dataset.pageNumber = String(p.pageNumber);
+      card.setAttribute("role", "button");
+      card.setAttribute("tabindex", "0");
+      card.setAttribute("aria-pressed", String(isSelected));
+      card.setAttribute("aria-label", `Page ${p.pageNumber}`);
+
+      const media = document.createElement("div");
+      media.className = "pdf-thumb-media";
+
+      const check = document.createElement("span");
+      check.className = "pdf-thumb-check";
+      check.hidden = !isSelected;
+      check.setAttribute("aria-hidden", "true");
+      check.innerHTML = '<svg viewBox="0 0 16 16" fill="none"><path d="m3.5 8.5 3 3 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+      const loader = document.createElement("div");
+      loader.className = "pdf-thumb-loading";
+      loader.textContent = "Loading…";
+
+      const errBox = document.createElement("div");
+      errBox.className = "pdf-thumb-error";
+      errBox.hidden = true;
+      errBox.textContent = `Page ${p.pageNumber} preview unavailable`;
 
       const img = document.createElement("img");
-      img.src = `${apiBase}${p.thumbnailUrl}?width=${Math.round(240 * pdfZoom)}`;
       img.alt = `Page ${p.pageNumber}`;
       img.loading = "lazy";
+      img.decoding = "async";
+      img.dataset.thumbUrl = p.thumbnailUrl;
+      img.dataset.targetWidth = String(targetWidth);
+      img.addEventListener("load", () => {
+        loader.hidden = true;
+        errBox.hidden = true;
+      });
+      img.addEventListener("error", () => {
+        loader.hidden = true;
+        img.hidden = true;
+        errBox.hidden = false;
+      });
+
+      if (observer) {
+        observer.observe(img);
+      } else {
+        img.src = `${apiBase}${p.thumbnailUrl}?width=${targetWidth}`;
+        img.dataset.loaded = "1";
+      }
+
+      media.append(check, loader, errBox, img);
 
       const footer = document.createElement("div");
       footer.className = "pdf-thumb-footer";
@@ -1468,7 +1751,7 @@
       label.textContent = `Page ${p.pageNumber}`;
       footer.append(label);
 
-      if (taskConfig?.taskId === "pdf.reorder_pages") {
+      if (isReorder) {
         const moveWrap = document.createElement("div");
         moveWrap.className = "pdf-reorder-btns";
         const leftBtn = document.createElement("button");
@@ -1479,7 +1762,6 @@
           e.stopPropagation();
           if (idx > 0) {
             [selectedPages[idx - 1], selectedPages[idx]] = [selectedPages[idx], selectedPages[idx - 1]];
-            syncPagesToForm();
             renderPdfPreview(data);
           }
         });
@@ -1491,7 +1773,6 @@
           e.stopPropagation();
           if (idx < orderedList.length - 1) {
             [selectedPages[idx], selectedPages[idx + 1]] = [selectedPages[idx + 1], selectedPages[idx]];
-            syncPagesToForm();
             renderPdfPreview(data);
           }
         });
@@ -1499,22 +1780,30 @@
         footer.append(moveWrap);
       }
 
-      card.addEventListener("click", () => {
-        if (taskConfig?.taskId === "pdf.reorder_pages") return;
+      const toggleCard = () => {
+        if (isReorder) return;
         if (selectedPages.includes(p.pageNumber)) {
           selectedPages = selectedPages.filter((n) => n !== p.pageNumber);
         } else {
           selectedPages = [...selectedPages, p.pageNumber].sort((a, b) => a - b);
         }
-        syncPagesToForm();
-        renderPdfPreview(data);
+        updatePdfSelectionInPlace(data);
+      };
+
+      card.addEventListener("click", toggleCard);
+      card.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          toggleCard();
+        }
       });
 
-      card.append(img, footer);
+      card.append(media, footer);
       grid.append(card);
     });
 
     visualPreviewStage.append(grid);
+    syncPagesToForm();
   }
 
   function updateImageCropOverlay() {

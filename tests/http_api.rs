@@ -1872,3 +1872,237 @@ async fn workflow_chaining_and_batch_processing_succeed() {
     let zip_bytes = download_bytes(&app, bundle_url).await;
     assert!(zip_bytes.starts_with(b"PK"));
 }
+
+#[tokio::test]
+async fn fifteen_page_pdf_interactive_selection_and_export_preserves_order_and_filename() {
+    let app = app_with_registry(5 * 1024 * 1024);
+
+    // 1. Upload 15-page PDF
+    let pdf_bytes = build_test_pdf_bytes(15, false);
+    let (status, up_body) = send(app.clone(), upload_bytes_request("fifteen.pdf", pdf_bytes)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let pdf_id = up_body["data"]["file"]["fileId"].as_str().unwrap();
+
+    // 2. Inspect returns 15 pages and thumbnail URLs
+    let (status, inspect_body) = send(
+        app.clone(),
+        Request::get(format!("/api/files/{pdf_id}/inspect"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(inspect_body["data"]["pageCount"], 15);
+    assert_eq!(inspect_body["data"]["pages"].as_array().unwrap().len(), 15);
+
+    // 3. Render thumbnail for page 15 at 175% zoom width (~420px)
+    let thumb_url = inspect_body["data"]["pages"][14]["thumbnailUrl"]
+        .as_str()
+        .unwrap();
+    let thumb_png = download_bytes(&app, &format!("{thumb_url}?width=420")).await;
+    assert!(thumb_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    // 4. Empty selection fails validation
+    let (status, empty_val) = send(
+        app.clone(),
+        Request::post("/api/tasks/pdf.extract_pages/validate")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "inputFileIds": [pdf_id],
+                    "properties": { "pages": [] }
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(empty_val["data"]["valid"], false);
+
+    // 5. Extract pages [1, 3, 5] with custom output filename (no extension -> .pdf added)
+    let (status, proc_body) = send(
+        app.clone(),
+        Request::post("/api/tasks/pdf.extract_pages/process")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "inputFileIds": [pdf_id],
+                    "properties": { "pages": [1, 3, 5] },
+                    "output": { "filename": "selected-pages-1-3-5" }
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "extract failed: {proc_body}");
+    assert_eq!(
+        proc_body["data"]["outputs"][0]["filename"],
+        "selected-pages-1-3-5.pdf"
+    );
+
+    // 6. Verify exported PDF has exactly 3 pages and matches pages 1, 3, 5 in original order
+    let out_bytes =
+        download_bytes(&app, proc_body["data"]["downloadUrls"][0].as_str().unwrap()).await;
+    let doc = lopdf::Document::load_mem(&out_bytes).expect("valid exported PDF");
+    let pages = doc.get_pages();
+    assert_eq!(pages.len(), 3);
+    let page_texts: Vec<String> = (1..=3u32)
+        .map(|n| doc.extract_text(&[n]).unwrap_or_default())
+        .collect();
+    assert!(page_texts[0].contains("Page 1"), "got {:?}", page_texts);
+    assert!(page_texts[1].contains("Page 3"), "got {:?}", page_texts);
+    assert!(page_texts[2].contains("Page 5"), "got {:?}", page_texts);
+}
+
+#[tokio::test]
+async fn customisation_engine_2_0_parity_and_true_transformation_previews() {
+    let app = app_with_registry(5 * 1024 * 1024);
+
+    // 1. Preview capabilities & schema metadata parity
+    let (status, cfg) = send(
+        app.clone(),
+        Request::get("/api/tasks/image.resize/configuration")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        cfg["data"]["previewCapabilities"]["transformationPreview"],
+        true
+    );
+    assert_eq!(cfg["data"]["previewCapabilities"]["outputPreview"], true);
+
+    let (status, compress_cfg) = send(
+        app.clone(),
+        Request::get("/api/tasks/pdf.compress/configuration")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        compress_cfg["data"]["previewCapabilities"]["transformationPreview"],
+        false
+    );
+    assert_eq!(
+        compress_cfg["data"]["previewCapabilities"]["approximatePreview"],
+        true
+    );
+
+    // 2. Unknown property rejection on /validate and /process
+    let csv_id = upload(
+        &app,
+        "team.csv",
+        "email,role\na@x.com,User\na@x.com,Admin\nb@x.com,User\n",
+    )
+    .await;
+    let (status, bad_val) = send(
+        app.clone(),
+        Request::post("/api/tasks/csv.remove_duplicate_rows/validate")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "inputFileIds": [csv_id],
+                    "properties": { "unsupported_flag": true }
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bad_val["data"]["valid"], false);
+    assert!(bad_val["data"]["fieldErrors"]["unsupported_flag"].is_string());
+
+    // 3. True transformation preview for CSV deduplication
+    let (status, csv_prev) = send(
+        app.clone(),
+        Request::post("/api/tasks/csv.remove_duplicate_rows/preview")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "inputFileIds": [csv_id],
+                    "properties": {
+                        "matching_mode": "selected_columns",
+                        "match_columns": ["email"],
+                        "keep": "last",
+                        "has_headers": true
+                    }
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(csv_prev["data"]["valid"], true);
+    assert_eq!(csv_prev["data"]["preview"]["supported"], true);
+    assert_eq!(csv_prev["data"]["preview"]["removedCount"], 1);
+    assert_eq!(csv_prev["data"]["preview"]["afterRowCount"], 2);
+    assert_eq!(
+        csv_prev["data"]["preview"]["previewRows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // 4. True transformation preview for image.resize
+    let mut png_bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        20,
+        12,
+        image::Rgba([10, 120, 220, 255]),
+    ))
+    .write_to(
+        &mut std::io::Cursor::new(&mut png_bytes),
+        image::ImageFormat::Png,
+    )
+    .unwrap();
+    let (_, img_up) = send(app.clone(), upload_bytes_request("box.png", png_bytes)).await;
+    let img_id = img_up["data"]["file"]["fileId"].as_str().unwrap();
+    let (status, img_prev) = send(
+        app.clone(),
+        Request::post("/api/tasks/image.resize/preview")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "inputFileIds": [img_id],
+                    "properties": { "width": 10, "height": 6, "fit": "stretch" }
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(img_prev["data"]["preview"]["supported"], true);
+    assert_eq!(img_prev["data"]["preview"]["width"], 10);
+    assert_eq!(img_prev["data"]["preview"]["height"], 6);
+    assert!(img_prev["data"]["preview"]["previewDataUrl"]
+        .as_str()
+        .unwrap()
+        .starts_with("data:image/"));
+
+    // 5. Honest limitation for pdf.compress preview
+    let pdf_bytes = build_test_pdf_bytes(3, false);
+    let (_, pdf_up) = send(app.clone(), upload_bytes_request("three.pdf", pdf_bytes)).await;
+    let pdf_id = pdf_up["data"]["file"]["fileId"].as_str().unwrap();
+    let (status, pdf_prev) = send(
+        app.clone(),
+        Request::post("/api/tasks/pdf.compress/preview")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({ "inputFileIds": [pdf_id], "properties": {} }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(pdf_prev["data"]["preview"]["supported"], false);
+    assert_eq!(pdf_prev["data"]["preview"]["approximate"], true);
+    assert!(pdf_prev["data"]["preview"]["limitationReason"].is_string());
+}

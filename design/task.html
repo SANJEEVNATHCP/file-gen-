@@ -270,6 +270,23 @@
                   <button class="button-ghost preset-btn" id="preset-delete-btn" type="button" hidden>Delete</button>
                 </div>
                 <form class="properties-form" id="properties-form" novalidate></form>
+                <div class="pdf-info-card" id="pdf-selection-info-card" hidden>
+                  <div class="pdf-info-section">
+                    <h3>Selection information</h3>
+                    <dl class="pdf-info-list">
+                      <div><dt>Total pages</dt><dd id="pdf-info-total">—</dd></div>
+                      <div><dt>Selected pages</dt><dd id="pdf-info-selected">—</dd></div>
+                      <div><dt>Unselected pages</dt><dd id="pdf-info-unselected">—</dd></div>
+                    </dl>
+                  </div>
+                  <div class="pdf-info-section">
+                    <h3>Processing information</h3>
+                    <dl class="pdf-info-list">
+                      <div><dt>Output format</dt><dd id="pdf-info-format">PDF</dd></div>
+                      <div><dt>Estimated output size</dt><dd id="pdf-info-est-size">—</dd></div>
+                    </dl>
+                  </div>
+                </div>
               </div>
             </details>
           </aside>

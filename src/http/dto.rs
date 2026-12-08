@@ -8,7 +8,7 @@ use crate::{
     },
     file_store::{FileArtifact, ResultArtifact},
     processing::FileMetadata,
-    processor::{InputFileSpec, ParameterFieldSpec, ProcessorMetadata},
+    processor::{InputFileSpec, ParameterFieldSpec, PreviewCapabilities, ProcessorMetadata},
 };
 
 #[derive(Serialize)]
@@ -123,11 +123,13 @@ pub struct TaskDto {
     pub output_description: String,
     pub supports_multiple_inputs: bool,
     pub preview_capable: bool,
+    pub preview_capabilities: PreviewCapabilities,
     pub workflow_compatible: bool,
 }
 
 impl From<ProcessorMetadata> for TaskDto {
     fn from(meta: ProcessorMetadata) -> Self {
+        let preview_capabilities = meta.preview_capabilities();
         Self {
             task_id: meta.task_id.to_owned(),
             category: meta.category.to_owned(),
@@ -149,6 +151,7 @@ impl From<ProcessorMetadata> for TaskDto {
             output_description: meta.output_description.to_owned(),
             supports_multiple_inputs: meta.supports_multiple_inputs,
             preview_capable: meta.preview_capable,
+            preview_capabilities,
             workflow_compatible: meta.workflow_compatible,
         }
     }
@@ -166,6 +169,7 @@ pub struct TaskConfigurationDto {
     pub input_files: InputFileSpec,
     pub batch_support: bool,
     pub preview_capable: bool,
+    pub preview_capabilities: PreviewCapabilities,
     pub workflow_compatible: bool,
     pub max_file_size_bytes: u64,
     pub price_inr: u32,
@@ -176,6 +180,7 @@ pub struct TaskConfigurationDto {
 
 impl TaskConfigurationDto {
     pub fn from_metadata(meta: ProcessorMetadata, max_file_size_bytes: u64) -> Self {
+        let preview_capabilities = meta.preview_capabilities();
         Self {
             task_id: meta.task_id.to_owned(),
             name: meta.display_name.to_owned(),
@@ -194,6 +199,7 @@ impl TaskConfigurationDto {
             input_files: meta.input_files,
             batch_support: meta.supports_multiple_inputs,
             preview_capable: meta.preview_capable,
+            preview_capabilities,
             workflow_compatible: meta.workflow_compatible,
             max_file_size_bytes,
             price_inr: 10,
@@ -229,14 +235,34 @@ pub struct TaskValidateRequest {
 pub struct TaskPreviewDto {
     pub summary: String,
     pub approximate: bool,
+    pub supported: bool,
+    pub exact: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limitation_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_data_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_text: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub preview_columns: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub preview_rows: Vec<Vec<serde_json::Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resulting_page_count: Option<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub resulting_pages: Vec<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub row_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_row_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removed_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub column_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -245,6 +271,8 @@ pub struct TaskPreviewDto {
     pub line_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entry_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_output_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub worksheets: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

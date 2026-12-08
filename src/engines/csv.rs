@@ -184,10 +184,18 @@ impl Processor for CsvProcessor {
                             &[",", ";", "\\t", "|"],
                         ),
                         param(
+                            "matching_mode",
+                            "string",
+                            false,
+                            "Compare all columns or selected columns",
+                            Some(json!("all_columns")),
+                            &["all_columns", "selected_columns"],
+                        ),
+                        param(
                             "match_columns",
                             "array<string>",
                             false,
-                            "Optional columns to compare (defaults to all columns)",
+                            "Optional columns to compare (used when matching_mode is selected_columns)",
                             None,
                             &[],
                         ),
@@ -226,6 +234,7 @@ impl Processor for CsvProcessor {
                     ],
                     json!({
                         "delimiter": ",",
+                        "matching_mode": "all_columns",
                         "keep": "first",
                         "case_sensitive": true,
                         "trim_before_compare": false,
@@ -533,8 +542,13 @@ fn execute_task(
             let case_sensitive = optional_bool(task_id, &input.parameters, "case_sensitive", true)?;
             let trim_before_compare =
                 optional_bool(task_id, &input.parameters, "trim_before_compare", false)?;
-            let match_cols =
-                optional_match_columns(task_id, &input.parameters, &table, has_header)?;
+            let matching_mode =
+                optional_string(task_id, &input.parameters, "matching_mode", "auto")?;
+            let match_cols = if matching_mode == "all_columns" {
+                None
+            } else {
+                optional_match_columns(task_id, &input.parameters, &table, has_header)?
+            };
             table.remove_duplicates_with_options(
                 has_header,
                 match_cols.as_deref(),

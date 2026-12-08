@@ -147,13 +147,15 @@ impl Processor for SpreadsheetProcessor {
                 "Remove duplicate rows from the selected worksheet using all or specific comparison columns.",
                 vec![
                     param("sheet", "string", false, "Worksheet name (defaults to first sheet)", None, &[]),
-                    param("match_columns", "array<string>", false, "Optional columns to compare (defaults to all columns)", None, &[]),
+                    param("matching_mode", "string", false, "Compare all columns or selected columns", Some(json!("all_columns")), &["all_columns", "selected_columns"]),
+                    param("match_columns", "array<string>", false, "Optional columns to compare (used when matching_mode is selected_columns)", None, &[]),
                     param("keep", "string", false, "Which duplicate row to keep", Some(json!("first")), &["first", "last"]),
                     param("case_sensitive", "boolean", false, "Compare text case-sensitively", Some(json!(true)), &[]),
                     param("trim_before_compare", "boolean", false, "Trim leading/trailing spaces before comparing", Some(json!(false)), &[]),
                     param("has_headers", "boolean", false, "Preserve first row as header", Some(json!(true)), &[]),
                 ],
                 json!({
+                    "matching_mode": "all_columns",
                     "keep": "first",
                     "case_sensitive": true,
                     "trim_before_compare": false,
@@ -353,8 +355,14 @@ fn execute_task(
             let case_sensitive = optional_bool(task_id, &input.parameters, "case_sensitive", true)?;
             let trim_before_compare =
                 optional_bool(task_id, &input.parameters, "trim_before_compare", false)?;
+            let matching_mode =
+                optional_string(task_id, &input.parameters, "matching_mode", "auto")?;
             let table = &mut sheets[sheet_index].1;
-            let match_cols = optional_match_columns(task_id, &input.parameters, table, has_header)?;
+            let match_cols = if matching_mode == "all_columns" {
+                None
+            } else {
+                optional_match_columns(task_id, &input.parameters, table, has_header)?
+            };
             table.remove_duplicates_with_options(
                 has_header,
                 match_cols.as_deref(),

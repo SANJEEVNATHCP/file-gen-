@@ -180,9 +180,123 @@ pub async fn preview(
     Path(task_id): Path<String>,
     Json(body): Json<TaskValidateRequest>,
 ) -> ApiResult<Json<SuccessEnvelope<TaskValidateResponse>>> {
-    let mut response = validate(State(state), Path(task_id), Json(body)).await?;
-    response.0.message = "task preview generated".to_owned();
-    Ok(response)
+    validate_task_id_param(&task_id)?;
+    let processor = state.registry.get(&task_id).map_err(ApiError::from)?;
+    let meta = processor.metadata();
+
+    let requested_ids = collect_file_ids(body.input_file_id.as_deref(), &body.input_file_ids);
+    let mut field_errors = BTreeMap::new();
+    let mut warnings = Vec::new();
+    let mut artifacts = Vec::new();
+
+    if !meta.workflow_compatible {
+        warnings.push(
+            "This task requires LibreOffice (soffice) on the server and may be unavailable in this environment."
+                .to_owned(),
+        );
+    }
+
+    for id in &requested_ids {
+        validate_id(id)?;
+        let artifact = state.files.file(id).map_err(ApiError::from)?;
+        if !meta.supported_input_formats.is_empty()
+            && !meta
+                .supported_input_formats
+                .iter()
+                .any(|ext| ext.eq_ignore_ascii_case(&artifact.extension))
+        {
+            field_errors.insert(
+                "files".to_owned(),
+                format!(
+                    "Unsupported format '.{}'. Accepted: {}",
+                    artifact.extension,
+                    meta.supported_input_formats.join(", ")
+                ),
+            );
+        }
+        artifacts.push(artifact);
+    }
+
+    if !artifacts.is_empty()
+        && (artifacts.len() < meta.input_files.min_files
+            || artifacts.len() > meta.input_files.max_files)
+    {
+        field_errors.insert(
+            "files".to_owned(),
+            format!(
+                "Expected {}..={} input file(s), got {}.",
+                meta.input_files.min_files,
+                meta.input_files.max_files,
+                artifacts.len()
+            ),
+        );
+    }
+
+    let mut resolved_properties = validate_properties_against_schema(
+        &meta,
+        &body.properties,
+        &mut field_errors,
+        &mut warnings,
+    );
+    if let Some(fmt) = body
+        .output
+        .as_ref()
+        .and_then(|o| o.format.as_deref())
+        .filter(|s| !s.is_empty())
+    {
+        if !meta.supported_output_formats.is_empty()
+            && !meta
+                .supported_output_formats
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(fmt))
+        {
+            field_errors.insert(
+                "output.format".to_owned(),
+                format!("Unsupported output format '{fmt}'."),
+            );
+        } else if let Some(obj) = resolved_properties.as_object_mut() {
+            if meta.parameters.iter().any(|p| p.name == "format") && !obj.contains_key("format") {
+                obj.insert("format".to_owned(), Value::String(fmt.to_owned()));
+            } else if meta.parameters.iter().any(|p| p.name == "output_format")
+                && !obj.contains_key("output_format")
+            {
+                obj.insert("output_format".to_owned(), Value::String(fmt.to_owned()));
+            }
+        }
+    }
+
+    let valid = field_errors.is_empty();
+    let preview = if valid && !artifacts.is_empty() {
+        Some(
+            build_transformation_preview(
+                &state,
+                processor.as_ref(),
+                &meta,
+                &artifacts,
+                &resolved_properties,
+            )
+            .await,
+        )
+    } else if let Some(first) = artifacts.first() {
+        build_preview(&state, &meta, first, &mut field_errors).await
+    } else {
+        None
+    };
+
+    Ok(Json(SuccessEnvelope::new(
+        TaskValidateResponse {
+            valid,
+            field_errors,
+            warnings,
+            resolved_configuration: resolved_properties,
+            preview,
+        },
+        if valid {
+            "transformation preview generated"
+        } else {
+            "preview skipped due to validation errors"
+        },
+    )))
 }
 
 pub async fn process(
@@ -799,12 +913,40 @@ fn validate_properties_against_schema(
         return Value::Object(resolved);
     }
 
+    if let Some(obj) = input_obj {
+        for key in obj.keys() {
+            if !meta.parameters.iter().any(|p| p.name == key) {
+                field_errors.insert(
+                    key.clone(),
+                    format!("Unsupported setting '{key}' for task '{}'.", meta.task_id),
+                );
+            }
+        }
+    }
+
     for spec in &meta.parameters {
         if let Some(cond) = &spec.visible_when {
+            let backward_compat_pages = meta.task_id == "pdf.rotate_pages"
+                && spec.name == "pages"
+                && input_obj.and_then(|o| o.get("apply_to")).is_none()
+                && input_obj.and_then(|o| o.get("pages")).is_some();
+            let backward_compat_cols = (meta.task_id == "spreadsheet.remove_duplicate_rows"
+                || meta.task_id == "csv.remove_duplicate_rows")
+                && spec.name == "match_columns"
+                && input_obj.and_then(|o| o.get("matching_mode")).is_none()
+                && input_obj.and_then(|o| o.get("match_columns")).is_some();
             let actual = input_obj
                 .and_then(|o| o.get(cond.key))
                 .or_else(|| meta.default_configuration.get(cond.key));
-            if actual != Some(&cond.equals) {
+            if !backward_compat_pages && !backward_compat_cols && actual != Some(&cond.equals) {
+                continue;
+            }
+        }
+        if let Some(cond) = &spec.disabled_when {
+            let actual = input_obj
+                .and_then(|o| o.get(cond.key))
+                .or_else(|| meta.default_configuration.get(cond.key));
+            if actual == Some(&cond.equals) {
                 continue;
             }
         }
@@ -827,6 +969,23 @@ fn validate_properties_against_schema(
         } else {
             resolved.insert(spec.name.to_owned(), val.clone());
         }
+    }
+
+    if meta.task_id == "pdf.rotate_pages"
+        && input_obj.and_then(|o| o.get("apply_to")).is_none()
+        && input_obj.and_then(|o| o.get("pages")).is_some()
+    {
+        resolved.insert("apply_to".to_owned(), Value::String("custom".to_owned()));
+    }
+    if (meta.task_id == "spreadsheet.remove_duplicate_rows"
+        || meta.task_id == "csv.remove_duplicate_rows")
+        && input_obj.and_then(|o| o.get("matching_mode")).is_none()
+        && input_obj.and_then(|o| o.get("match_columns")).is_some()
+    {
+        resolved.insert(
+            "matching_mode".to_owned(),
+            Value::String("selected_columns".to_owned()),
+        );
     }
 
     if meta.task_id == "image.compress" && input_obj.and_then(|o| o.get("quality")).is_some() {
@@ -1381,4 +1540,321 @@ async fn persist_outputs(
         download_urls,
         expires_at_unix: expires_at_unix(),
     })
+}
+
+async fn build_transformation_preview(
+    state: &AppState,
+    processor: &dyn crate::processor::Processor,
+    meta: &ProcessorMetadata,
+    artifacts: &[crate::file_store::FileArtifact],
+    parameters: &Value,
+) -> TaskPreviewDto {
+    let caps = meta.preview_capabilities();
+    let first = &artifacts[0];
+
+    if !caps.transformation_preview {
+        let mut fallback = BTreeMap::new();
+        let mut base = build_preview(state, meta, first, &mut fallback)
+            .await
+            .unwrap_or_default();
+        base.supported = false;
+        base.exact = false;
+        base.approximate = caps.approximate_preview;
+        base.limitation_reason = caps
+            .preview_limitations
+            .map(str::to_owned)
+            .or_else(|| Some("Transformation preview is not supported for this task.".to_owned()));
+        if base.summary.is_empty() {
+            base.summary = base
+                .limitation_reason
+                .clone()
+                .unwrap_or_else(|| "Preview unavailable".to_owned());
+        }
+        return base;
+    }
+
+    if matches!(
+        meta.task_id,
+        "pdf.extract_pages" | "pdf.delete_pages" | "pdf.reorder_pages" | "pdf.split"
+    ) {
+        let path = first.path.clone();
+        let pages_info =
+            tokio::task::spawn_blocking(move || crate::engines::pdf::inspect_pdf_pages(&path))
+                .await
+                .ok()
+                .and_then(Result::ok);
+        if let Some(pages) = pages_info {
+            let total = pages.len();
+            let all_nums: Vec<u32> = (1..=total as u32).collect();
+            let resulting_pages: Vec<u32> = match meta.task_id {
+                "pdf.extract_pages" => parameters
+                    .get("pages")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_u64().map(|n| n as u32))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                "pdf.delete_pages" => {
+                    let del: std::collections::HashSet<u32> = parameters
+                        .get("pages")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|v| v.as_u64().map(|n| n as u32))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    all_nums.into_iter().filter(|n| !del.contains(n)).collect()
+                }
+                "pdf.reorder_pages" => parameters
+                    .get("order")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_u64().map(|n| n as u32))
+                            .collect()
+                    })
+                    .unwrap_or(all_nums),
+                "pdf.split" => {
+                    let mode = parameters
+                        .get("mode")
+                        .and_then(Value::as_str)
+                        .unwrap_or("every_page");
+                    if mode == "ranges" {
+                        parameters
+                            .get("pages")
+                            .and_then(Value::as_array)
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|v| v.as_u64().map(|n| n as u32))
+                                    .collect()
+                            })
+                            .unwrap_or_default()
+                    } else {
+                        all_nums
+                    }
+                }
+                _ => all_nums,
+            };
+            let first_out_page = resulting_pages.first().copied().unwrap_or(1) as usize;
+            let path2 = first.path.clone();
+            let thumb_png = tokio::task::spawn_blocking(move || {
+                crate::engines::pdf::render_pdf_page_png(&path2, first_out_page, 320)
+            })
+            .await
+            .ok()
+            .and_then(Result::ok);
+            let data_url =
+                thumb_png.map(|b| format!("data:image/png;base64,{}", encode_base64(&b)));
+            let out_count = resulting_pages.len();
+            let est_bytes = if total > 0 && out_count > 0 {
+                Some(((first.size_bytes * out_count as u64) / total as u64).max(1024))
+            } else {
+                None
+            };
+            return TaskPreviewDto {
+                summary: format!(
+                    "Output will contain {out_count} page(s) from {total} total page(s)."
+                ),
+                approximate: meta.task_id == "pdf.split",
+                supported: true,
+                exact: true,
+                preview_data_url: data_url,
+                page_count: Some(total),
+                resulting_page_count: Some(out_count),
+                resulting_pages,
+                estimated_output_bytes: est_bytes,
+                ..Default::default()
+            };
+        }
+    }
+
+    let Ok((job_id, workspace)) = state.files.new_job_dir() else {
+        return TaskPreviewDto {
+            summary: "Could not allocate preview workspace".to_owned(),
+            supported: false,
+            ..Default::default()
+        };
+    };
+
+    let mut files = Vec::with_capacity(artifacts.len());
+    for (idx, artifact) in artifacts.iter().enumerate() {
+        let dest = workspace.join(format!("preview-in-{idx}.{}", artifact.extension));
+        if tokio::fs::copy(&artifact.path, &dest).await.is_err() {
+            state.files.remove_job_dir(&workspace);
+            return TaskPreviewDto {
+                summary: "Could not stage input file for preview".to_owned(),
+                supported: false,
+                ..Default::default()
+            };
+        }
+        files.push(ProcessingFile {
+            path: dest,
+            metadata: FileMetadata {
+                file_name: artifact.file_name.clone(),
+                content_type: Some(artifact.content_type.clone()),
+                size_bytes: artifact.size_bytes,
+            },
+        });
+    }
+
+    let ctx = ProcessingContext {
+        task_id: meta.task_id.to_owned(),
+        correlation_id: format!("preview-{job_id}"),
+        workspace_dir: workspace.clone(),
+    };
+    let input = ProcessInput {
+        files,
+        parameters: parameters.clone(),
+    };
+    let timeout = Duration::from_secs(state.config.task_timeout_seconds.min(10));
+    let result = tokio::time::timeout(timeout, processor.process(&ctx, input)).await;
+
+    let mut dto = TaskPreviewDto {
+        supported: true,
+        exact: !caps.approximate_preview,
+        approximate: caps.approximate_preview,
+        ..Default::default()
+    };
+
+    match result {
+        Ok(Ok(out)) if !out.files.is_empty() => {
+            let out_file = &out.files[0];
+            let out_size = out_file.metadata.size_bytes;
+            dto.estimated_output_bytes = Some(out_size);
+            if meta.category == "image" {
+                if let Ok(bytes) = tokio::fs::read(&out_file.path).await {
+                    let out_path = out_file.path.clone();
+                    if let Ok(Ok((w, h))) =
+                        tokio::task::spawn_blocking(move || image::image_dimensions(&out_path))
+                            .await
+                    {
+                        dto.width = Some(w);
+                        dto.height = Some(h);
+                        dto.summary = format!(
+                            "Transformed image preview: {w} x {h} px ({} bytes)",
+                            bytes.len()
+                        );
+                    }
+                    if bytes.len() <= 2 * 1024 * 1024 {
+                        let mime = out_file
+                            .metadata
+                            .content_type
+                            .as_deref()
+                            .unwrap_or("image/png");
+                        dto.preview_data_url =
+                            Some(format!("data:{mime};base64,{}", encode_base64(&bytes)));
+                    }
+                }
+            } else if meta.category == "pdf" {
+                let out_path = out_file.path.clone();
+                if let Ok(Ok(png)) = tokio::task::spawn_blocking(move || {
+                    crate::engines::pdf::render_pdf_page_png(&out_path, 1, 320)
+                })
+                .await
+                {
+                    dto.preview_data_url =
+                        Some(format!("data:image/png;base64,{}", encode_base64(&png)));
+                }
+                dto.summary = format!("Transformed PDF page 1 preview ({out_size} bytes)");
+            } else if meta.category == "spreadsheet" || meta.category == "csv" {
+                let before_rows = first
+                    .spreadsheet_metadata
+                    .as_ref()
+                    .and_then(|sm| sm.worksheets.first().map(|w| w.data_rows));
+                let ext = out_file
+                    .path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("csv");
+                if let Some(fmt) = FileFormat::from_extension(ext).and_then(input_format) {
+                    let sheet_name = parameters
+                        .get("sheet")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| "Sheet1".to_owned());
+                    let has_headers = parameters
+                        .get("has_headers")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    if let Ok(page) = spreadsheet_calculator::preview_file_with_search(
+                        out_file.path.clone(),
+                        fmt,
+                        sheet_name,
+                        has_headers,
+                        0,
+                        20,
+                        None,
+                        Arc::clone(&state.spreadsheet_concurrency),
+                    )
+                    .await
+                    {
+                        dto.row_count = before_rows;
+                        dto.after_row_count = Some(page.data_rows);
+                        if let Some(before) = before_rows {
+                            let removed = before.saturating_sub(page.data_rows);
+                            dto.removed_count = Some(removed);
+                            if meta.task_id.ends_with("remove_duplicate_rows") {
+                                dto.duplicate_count = Some(removed);
+                            }
+                        }
+                        dto.preview_columns = page.columns;
+                        dto.preview_rows = page.rows;
+                        dto.summary = format!(
+                            "Transformed table preview: {} row(s) after processing",
+                            page.data_rows
+                        );
+                    }
+                }
+            } else if meta.category == "text" {
+                if let Ok(bytes) = tokio::fs::read(&out_file.path).await {
+                    let text = String::from_utf8_lossy(&bytes);
+                    let sample: String = text.lines().take(30).collect::<Vec<_>>().join("\n");
+                    dto.preview_text = Some(sample.chars().take(2500).collect());
+                    dto.line_count = Some(text.lines().count());
+                    dto.summary =
+                        format!("Transformed text preview ({} lines)", text.lines().count());
+                }
+            }
+        }
+        Ok(Err(err)) => {
+            dto.supported = false;
+            dto.limitation_reason = Some(err.to_string());
+            dto.summary = format!("Preview could not be generated: {err}");
+        }
+        _ => {
+            dto.supported = false;
+            dto.limitation_reason = Some("Preview timed out or produced no output".to_owned());
+            dto.summary = "Preview timed out or produced no output".to_owned();
+        }
+    }
+
+    state.files.remove_job_dir(&workspace);
+    dto
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
 }

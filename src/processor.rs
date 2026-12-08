@@ -41,6 +41,32 @@ pub struct ParameterCondition {
     pub equals: Value,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ParameterValidation {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_length: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_length: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewCapabilities {
+    pub inspectable: bool,
+    pub selection_preview: bool,
+    pub live_visual_preview: bool,
+    pub transformation_preview: bool,
+    pub approximate_preview: bool,
+    pub output_preview: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_limitations: Option<&'static str>,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ParameterFieldSpec {
@@ -62,6 +88,13 @@ pub struct ParameterFieldSpec {
     pub step: Option<i64>,
     pub preview_capable: bool,
     pub advanced: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub validation: Option<ParameterValidation>,
+    pub preview_impact: &'static str,
+    pub order: u16,
+    pub group: &'static str,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     pub allowed_values: &'static [&'static str],
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -126,8 +159,13 @@ pub fn param(
         min,
         max,
         step,
-        preview_capable: true,
+        preview_capable: !matches!(name, "password" | "base_name"),
         advanced,
+        placeholder: infer_placeholder(name),
+        validation: infer_validation(name),
+        preview_impact: infer_preview_impact(name),
+        order: 0,
+        group: infer_group(name),
         allowed_values,
         options,
         visible_when,
@@ -181,6 +219,7 @@ fn field_label(name: &str) -> &'static str {
         "preserve_aspect_ratio" => "Preserve aspect ratio",
         "strip_metadata" => "Strip metadata",
         "match_columns" => "Comparison columns",
+        "matching_mode" => "Duplicate matching mode",
         "keep" => "Keep duplicate",
         "case_sensitive" => "Case-sensitive comparison",
         "trim_before_compare" => "Trim whitespace before comparing",
@@ -249,6 +288,8 @@ fn option_label(value: &str) -> &'static str {
         "preserve" => "Preserve original",
         "lf" => "Unix / macOS (LF)",
         "crlf" => "Windows (CRLF)",
+        "all_columns" => "Match across all columns",
+        "selected_columns" => "Match specific columns",
         _ => "Option",
     }
 }
@@ -333,7 +374,214 @@ fn infer_visible_when(name: &str, _kind: &str) -> Option<ParameterCondition> {
             key: "mode",
             equals: serde_json::json!("fixed_count"),
         }),
+        "match_columns" => Some(ParameterCondition {
+            key: "matching_mode",
+            equals: serde_json::json!("selected_columns"),
+        }),
         _ => None,
+    }
+}
+
+fn infer_placeholder(name: &str) -> Option<&'static str> {
+    match name {
+        "pages" | "order" => Some("e.g. 1, 3, 5"),
+        "page_ranges" | "slide_ranges" => Some("e.g. 1-3, 5"),
+        "text" => Some("Enter text…"),
+        "password" => Some("Minimum 8 characters"),
+        "separator" => Some("e.g. , or space"),
+        "sheet" => Some("e.g. Sheet1"),
+        "base_name" => Some("e.g. image"),
+        _ => None,
+    }
+}
+
+fn infer_validation(name: &str) -> Option<ParameterValidation> {
+    match name {
+        "password" => Some(ParameterValidation {
+            min_length: Some(8),
+            max_length: Some(127),
+            pattern: None,
+            hint: Some("8 to 127 characters"),
+        }),
+        "color" | "background" => Some(ParameterValidation {
+            min_length: Some(7),
+            max_length: Some(7),
+            pattern: Some("^#[0-9A-Fa-f]{6}$"),
+            hint: Some("6-digit hex color (#RRGGBB)"),
+        }),
+        _ => None,
+    }
+}
+
+fn infer_preview_impact(name: &str) -> &'static str {
+    match name {
+        "pages" | "order" | "page_ranges" | "slide_ranges" | "selected_entries" | "sheet"
+        | "column" | "columns" | "match_columns" | "matching_mode" | "apply_to" => "selection",
+        "format" | "output_format" | "to_delimiter" | "line_endings" | "separate_files"
+        | "base_name" => "output",
+        "password" => "none",
+        _ => "transform",
+    }
+}
+
+fn infer_group(name: &str) -> &'static str {
+    match name {
+        "pages" | "order" | "page_ranges" | "slide_ranges" | "selected_entries" | "apply_to"
+        | "mode" | "pages_per_output" => "Selection",
+        "sheet" | "column" | "columns" | "match_columns" | "matching_mode" | "has_headers"
+        | "delimiter" | "from_delimiter" => "Data & Columns",
+        "format" | "output_format" | "to_delimiter" | "line_endings" | "separate_files"
+        | "base_name" => "Output",
+        "prefix" | "suffix" | "position" | "font_size" | "exclude_first_page" | "background"
+        | "quality" => "Styling & Quality",
+        _ => "General",
+    }
+}
+
+impl ParameterFieldSpec {
+    pub fn with_visible_when(mut self, key: &'static str, equals: Value) -> Self {
+        self.visible_when = Some(ParameterCondition { key, equals });
+        self
+    }
+
+    pub fn with_disabled_when(mut self, key: &'static str, equals: Value) -> Self {
+        self.disabled_when = Some(ParameterCondition { key, equals });
+        self
+    }
+
+    pub fn with_section(mut self, section: ParameterSection) -> Self {
+        self.section = section;
+        self.advanced = matches!(section, ParameterSection::Advanced);
+        self
+    }
+
+    pub fn with_order(mut self, order: u16) -> Self {
+        self.order = order;
+        self
+    }
+}
+
+impl ProcessorMetadata {
+    pub fn preview_capabilities(&self) -> PreviewCapabilities {
+        let id = self.task_id;
+        if !self.workflow_compatible {
+            return PreviewCapabilities {
+                inspectable: true,
+                selection_preview: false,
+                live_visual_preview: false,
+                transformation_preview: false,
+                approximate_preview: false,
+                output_preview: false,
+                preview_limitations: Some(
+                    "Requires LibreOffice (soffice) on the server; runtime conversion preview is unavailable.",
+                ),
+            };
+        }
+        if id.starts_with("image.") {
+            let is_bulk = id == "image.bulk_rename";
+            return PreviewCapabilities {
+                inspectable: true,
+                selection_preview: id == "image.crop",
+                live_visual_preview: !is_bulk,
+                transformation_preview: !is_bulk,
+                approximate_preview: id == "image.compress",
+                output_preview: !is_bulk,
+                preview_limitations: if is_bulk {
+                    Some("Batch file renaming applies to output filenames; image pixels are unchanged.")
+                } else {
+                    None
+                },
+            };
+        }
+        if id.starts_with("pdf.") {
+            let has_render = matches!(
+                id,
+                "pdf.rotate_pages"
+                    | "pdf.add_page_numbers"
+                    | "pdf.add_watermark"
+                    | "pdf.page_size_conversion"
+            );
+            let has_selection = matches!(
+                id,
+                "pdf.split"
+                    | "pdf.extract_pages"
+                    | "pdf.delete_pages"
+                    | "pdf.rotate_pages"
+                    | "pdf.reorder_pages"
+                    | "pdf.add_watermark"
+            );
+            let is_approx = id == "pdf.compress";
+            return PreviewCapabilities {
+                inspectable: id != "pdf.images_to_pdf",
+                selection_preview: has_selection,
+                live_visual_preview: id != "pdf.images_to_pdf",
+                transformation_preview: has_render || has_selection,
+                approximate_preview: is_approx,
+                output_preview: has_render || has_selection,
+                preview_limitations: if is_approx {
+                    Some("PDF compression ratio depends on embedded streams; exact output size is known after processing.")
+                } else if id == "pdf.protect" {
+                    Some("Password encryption does not alter visual page layout.")
+                } else {
+                    None
+                },
+            };
+        }
+        if id.starts_with("spreadsheet.") || id.starts_with("csv.") {
+            let multi_file = matches!(id, "spreadsheet.merge_sheets" | "spreadsheet.split_sheets");
+            return PreviewCapabilities {
+                inspectable: true,
+                selection_preview: true,
+                live_visual_preview: true,
+                transformation_preview: !multi_file,
+                approximate_preview: false,
+                output_preview: !multi_file,
+                preview_limitations: if multi_file {
+                    Some("Multi-sheet structural split/merge output is inspected after processing.")
+                } else {
+                    None
+                },
+            };
+        }
+        if id.starts_with("text.") {
+            return PreviewCapabilities {
+                inspectable: true,
+                selection_preview: false,
+                live_visual_preview: true,
+                transformation_preview: id == "text.format_converter",
+                approximate_preview: id != "text.format_converter",
+                output_preview: id == "text.format_converter",
+                preview_limitations: if id != "text.format_converter" {
+                    Some("Preview shows line count and sample structure; full chunks are generated during processing.")
+                } else {
+                    None
+                },
+            };
+        }
+        if id.starts_with("archive.") {
+            return PreviewCapabilities {
+                inspectable: id != "archive.zip_creator",
+                selection_preview: id == "archive.zip_extractor" || id == "archive.file_renamer",
+                live_visual_preview: id != "archive.zip_creator",
+                transformation_preview: false,
+                approximate_preview: true,
+                output_preview: false,
+                preview_limitations: Some(
+                    "Archive entry tree and sizes are inspectable before processing; compressed archive bytes are built during processing.",
+                ),
+            };
+        }
+        PreviewCapabilities {
+            inspectable: true,
+            selection_preview: id == "powerpoint.splitter" || id == "word.splitter",
+            live_visual_preview: true,
+            transformation_preview: false,
+            approximate_preview: true,
+            output_preview: false,
+            preview_limitations: Some(
+                "Document structure preview is available before processing; full DOCX/PPTX output is generated during processing.",
+            ),
+        }
     }
 }
 

@@ -27,7 +27,9 @@ use tokio::sync::Semaphore;
 use crate::{
     error::AppError,
     processing::{FileMetadata, ProcessInput, ProcessOutput, ProcessingContext, ProcessingFile},
-    processor::{param, InputFileSpec, Processor, ProcessorFuture, ProcessorMetadata},
+    processor::{
+        param, InputFileSpec, ParameterSection, Processor, ProcessorFuture, ProcessorMetadata,
+    },
     registry::TaskRegistry,
 };
 
@@ -209,7 +211,9 @@ impl Processor for PdfProcessor {
                         "1-based page numbers to extract as split pages (used when mode is ranges)",
                         None,
                         &[],
-                    ),
+                    )
+                    .with_section(ParameterSection::Basic)
+                    .with_visible_when("mode", json!("ranges")),
                     param(
                         "pages_per_output",
                         "integer",
@@ -217,7 +221,8 @@ impl Processor for PdfProcessor {
                         "Number of pages per output PDF (used when mode is fixed_count)",
                         Some(json!(1)),
                         &[],
-                    ),
+                    )
+                    .with_section(ParameterSection::Basic),
                 ],
                 json!({ "mode": "every_page", "pages_per_output": 1 }),
                 "Multiple split PDF files.",
@@ -235,7 +240,8 @@ impl Processor for PdfProcessor {
                         "1-based page numbers to extract",
                         None,
                         &[],
-                    ),
+                    )
+                    .with_section(ParameterSection::Basic),
                     param(
                         "separate_files",
                         "boolean",
@@ -260,7 +266,8 @@ impl Processor for PdfProcessor {
                     "1-based page numbers to delete",
                     None,
                     &[],
-                )],
+                )
+                .with_section(ParameterSection::Basic)],
                 json!({ "pages": [1] }),
                 "PDF with the selected pages removed.",
             ),
@@ -293,7 +300,9 @@ impl Processor for PdfProcessor {
                         "Optional 1-based page numbers (used when apply_to is custom)",
                         None,
                         &[],
-                    ),
+                    )
+                    .with_section(ParameterSection::Basic)
+                    .with_visible_when("apply_to", json!("custom")),
                 ],
                 json!({ "degrees": 90, "apply_to": "all" }),
                 "PDF with rotated pages.",
