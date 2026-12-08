@@ -342,9 +342,9 @@
 
   // Optionally sync live availability from /api/tasks without blocking render
   (async () => {
-    const base =
-      window.FILEFLOW_API_BASE ||
-      (window.location.protocol === "file:" ? "http://127.0.0.1:3000" : "");
+    const apiCfg = window.FileFlowApi ? window.FileFlowApi.resolveConfig() : { base: "", configured: true };
+    if (!apiCfg.configured) return;
+    const base = apiCfg.base;
     try {
       const res = await fetch(`${base}/api/tasks`, { method: "GET" });
       if (!res.ok) return;

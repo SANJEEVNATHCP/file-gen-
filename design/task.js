@@ -228,19 +228,11 @@
   }
 
   async function probeConfiguration(id) {
-    const candidates = [];
-    const metaApiBase = document.querySelector('meta[name="fileflow-api-base"]')?.getAttribute("content")?.trim();
-    if (window.FILEFLOW_API_BASE) {
-      candidates.push(String(window.FILEFLOW_API_BASE).replace(/\/+$/, ""));
-    } else if (metaApiBase) {
-      candidates.push(metaApiBase.replace(/\/+$/, ""));
+    const apiCfg = window.FileFlowApi ? window.FileFlowApi.resolveConfig() : { configured: true };
+    if (!apiCfg.configured) {
+      return { base: "", unconfigured: true, error: apiCfg.error, config: null };
     }
-    if (window.location.protocol !== "file:") {
-      candidates.push("");
-    }
-    if (!candidates.includes("http://127.0.0.1:3000")) {
-      candidates.push("http://127.0.0.1:3000");
-    }
+    const candidates = window.FileFlowApi ? window.FileFlowApi.getCandidates() : [""];
 
     for (const base of candidates) {
       try {
@@ -2396,7 +2388,9 @@
       );
     } else if (availabilityState === "offline") {
       setStatus(
-        "Backend server is offline. Start the FileFlow backend server to upload files and run this task.",
+        result?.unconfigured && result?.error
+          ? result.error
+          : "Backend server is offline. Start the FileFlow backend server to upload files and run this task.",
         "warning"
       );
     }

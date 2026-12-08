@@ -54,6 +54,7 @@ mod tests {
                 bind_addr: "127.0.0.1:3000".parse().unwrap(),
                 max_file_size_bytes: 1024,
                 allowed_origin: None,
+                dev_allowed_origin: None,
                 max_concurrent_tasks: 2,
                 task_timeout_seconds: 5,
                 spreadsheet_concurrency: 1,

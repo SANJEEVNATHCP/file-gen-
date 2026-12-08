@@ -56,6 +56,7 @@ impl AppState {
                 .expect("test bind address should be valid"),
             max_file_size_bytes,
             allowed_origin: None,
+            dev_allowed_origin: None,
             max_concurrent_tasks: 4,
             task_timeout_seconds: 300,
             spreadsheet_concurrency: 2,

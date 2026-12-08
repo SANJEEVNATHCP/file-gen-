@@ -8,9 +8,11 @@ use crate::error::AppError;
 
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:3000";
 const BIND_ADDR_ENV: &str = "FILEWORK_BIND_ADDR";
+const PORT_ENV: &str = "PORT";
 pub const DEFAULT_MAX_FILE_SIZE_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_FILE_SIZE_ENV: &str = "FILEWORK_MAX_FILE_SIZE_BYTES";
 const CORS_ORIGIN_ENV: &str = "FILEWORK_CORS_ALLOWED_ORIGIN";
+const DEV_CORS_ORIGIN_ENV: &str = "FILEWORK_DEV_CORS_ORIGIN";
 const MAX_CONCURRENT_TASKS_ENV: &str = "FILEWORK_MAX_CONCURRENT_TASKS";
 const TASK_TIMEOUT_SECONDS_ENV: &str = "FILEWORK_TASK_TIMEOUT_SECONDS";
 const SPREADSHEET_CONCURRENCY_ENV: &str = "FILEWORK_SPREADSHEET_CONCURRENCY";
@@ -29,6 +31,7 @@ pub struct AppConfig {
     pub bind_addr: SocketAddr,
     pub max_file_size_bytes: u64,
     pub allowed_origin: Option<String>,
+    pub dev_allowed_origin: Option<String>,
     pub max_concurrent_tasks: usize,
     pub task_timeout_seconds: u64,
     pub spreadsheet_concurrency: usize,
@@ -41,7 +44,29 @@ impl AppConfig {
     pub fn from_env() -> Result<Self, AppError> {
         let bind_addr = match env::var(BIND_ADDR_ENV) {
             Ok(value) => parse_bind_addr(&value)?,
-            Err(env::VarError::NotPresent) => parse_bind_addr(DEFAULT_BIND_ADDR)?,
+            Err(env::VarError::NotPresent) => match env::var(PORT_ENV) {
+                Ok(port_str) => {
+                    let port: u16 =
+                        port_str
+                            .trim()
+                            .parse()
+                            .map_err(|_| AppError::Configuration {
+                                detail: format!("{PORT_ENV} must be a valid TCP port (1-65535)"),
+                            })?;
+                    if port == 0 {
+                        return Err(AppError::Configuration {
+                            detail: format!("{PORT_ENV} must be greater than zero"),
+                        });
+                    }
+                    parse_bind_addr(&format!("0.0.0.0:{port}"))?
+                }
+                Err(env::VarError::NotPresent) => parse_bind_addr(DEFAULT_BIND_ADDR)?,
+                Err(error @ env::VarError::NotUnicode(_)) => {
+                    return Err(AppError::Configuration {
+                        detail: error.to_string(),
+                    });
+                }
+            },
             Err(error @ env::VarError::NotUnicode(_)) => {
                 return Err(AppError::Configuration {
                     detail: error.to_string(),
@@ -64,6 +89,25 @@ impl AppConfig {
                     return Err(AppError::Configuration {
                         detail: format!(
                             "{CORS_ORIGIN_ENV} must be one explicit origin, or be unset"
+                        ),
+                    });
+                }
+                Some(value)
+            }
+            Err(env::VarError::NotPresent) => None,
+            Err(error @ env::VarError::NotUnicode(_)) => {
+                return Err(AppError::Configuration {
+                    detail: error.to_string(),
+                });
+            }
+        };
+        let dev_allowed_origin = match env::var(DEV_CORS_ORIGIN_ENV) {
+            Ok(value) => {
+                let value = value.trim().to_owned();
+                if value.is_empty() || value == "*" || value.contains(',') {
+                    return Err(AppError::Configuration {
+                        detail: format!(
+                            "{DEV_CORS_ORIGIN_ENV} must be one explicit origin, or be unset"
                         ),
                     });
                 }
@@ -109,6 +153,7 @@ impl AppConfig {
             bind_addr,
             max_file_size_bytes,
             allowed_origin,
+            dev_allowed_origin,
             max_concurrent_tasks,
             task_timeout_seconds,
             spreadsheet_concurrency,

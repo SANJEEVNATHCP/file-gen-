@@ -43,10 +43,16 @@
     }
   }
 
-  function createClient(baseUrl = "") {
-    const normalizeBase = baseUrl.replace(/\/+$/, "");
+  function createClient(baseUrl) {
+    const resolved = baseUrl !== undefined
+      ? String(baseUrl || "")
+      : (window.FileFlowApi ? window.FileFlowApi.resolveBaseUrl() : "");
+    const normalizeBase = resolved.replace(/\/+$/, "");
 
     async function requestJson(path, options = {}) {
+      if (baseUrl === undefined && window.FileFlowApi && !window.FileFlowApi.resolveConfig().configured) {
+        throw new SpreadsheetApiError(window.FileFlowApi.resolveConfig().error, 0, "UNCONFIGURED");
+      }
       let response;
       try {
         response = await fetch(`${normalizeBase}${path}`, options);

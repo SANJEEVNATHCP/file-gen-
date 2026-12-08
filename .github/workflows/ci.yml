@@ -47,11 +47,14 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Validate frontend JavaScript syntax
+      - name: Validate frontend JavaScript syntax and vercel.json
         run: |
+          node --check design/api-config.js
           node --check design/task.js
           node --check design/mega-menu.js
           node --check design/task-catalog.js
+          node --check design/spreadsheet-api.js
+          node -e "JSON.parse(require('fs').readFileSync('vercel.json', 'utf8'))"
 
       - name: Verify required documentation and deployment config exist
         run: |
