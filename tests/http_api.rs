@@ -2928,21 +2928,13 @@ async fn invalid_upload_authorization_attempt_does_not_consume_valid_token() {
 
     let invalid = state
         .files
-        .consume_upload_authorization_async(
-            &file_id,
-            "incorrect-token",
-            Some("session-user-alpha"),
-        )
+        .consume_upload_authorization_async(&file_id, "incorrect-token", Some("session-user-alpha"))
         .await;
     assert!(invalid.is_err());
 
     let consumed = state
         .files
-        .consume_upload_authorization_async(
-            &file_id,
-            &auth.auth_token,
-            Some("session-user-alpha"),
-        )
+        .consume_upload_authorization_async(&file_id, &auth.auth_token, Some("session-user-alpha"))
         .await
         .expect("the valid token must remain usable after an invalid attempt");
     assert_eq!(consumed.file_id, file_id);
