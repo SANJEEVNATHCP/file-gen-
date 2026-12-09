@@ -588,7 +588,7 @@ pub async fn upload_authorize(
                 "maxBytes": auth.max_bytes,
                 "expiresAtUnix": auth.expires_at_unix,
                 "authorizationToken": auth.auth_token,
-                "directBlobSupported": state.files.has_blob(),
+                "directBlobSupported": false,
             }),
             "upload authorized",
         )),
