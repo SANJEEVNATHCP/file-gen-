@@ -1,5 +1,7 @@
 # FileFlow Single-Vercel Deployment & Storage Architecture
 
+- **Upload Size on Vercel**: The Rust function currently receives multipart uploads through the function request body. Vercel limits function request bodies to 4.5 MB, so the backend caps individual uploads at 4 MiB in Vercel deployments. Local development retains the configured 50 MiB default. Larger private uploads need a separately implemented chunked/private-storage transport; do not use public Blob uploads for private user files.
+
 ## Architecture Overview
 
 FileFlow runs as a **single Vercel project** serving both the static frontend (`design/`) and the Rust + Axum API (`api/axum.rs`) on the same origin, backed by **private Vercel Blob storage** and ephemeral `/tmp` per-job workspaces:
