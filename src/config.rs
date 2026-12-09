@@ -27,6 +27,7 @@ const DEFAULT_MAX_CONCURRENT_TASKS: usize = 4;
 const DEFAULT_TASK_TIMEOUT_SECONDS: u64 = 300;
 const DEFAULT_VERCEL_TASK_TIMEOUT_SECONDS: u64 = 45;
 const MAX_VERCEL_TASK_TIMEOUT_SECONDS: u64 = 50;
+const MAX_VERCEL_FILE_SIZE_BYTES: u64 = 4 * 1024 * 1024;
 const DEFAULT_SPREADSHEET_CONCURRENCY: usize = 2;
 const DEFAULT_ARTIFACT_TTL_SECONDS: u64 = 1800;
 const DEFAULT_CLEANUP_INTERVAL_SECONDS: u64 = 60;
@@ -81,7 +82,7 @@ impl AppConfig {
                 });
             }
         };
-        let max_file_size_bytes = match env::var(MAX_FILE_SIZE_ENV) {
+        let configured_max_file_size_bytes = match env::var(MAX_FILE_SIZE_ENV) {
             Ok(value) => parse_max_file_size(&value)?,
             Err(env::VarError::NotPresent) => DEFAULT_MAX_FILE_SIZE_BYTES,
             Err(error @ env::VarError::NotUnicode(_)) => {
@@ -131,6 +132,8 @@ impl AppConfig {
         let max_concurrent_tasks =
             parse_positive_usize(MAX_CONCURRENT_TASKS_ENV, DEFAULT_MAX_CONCURRENT_TASKS)?;
         let on_vercel = is_vercel_runtime();
+        let max_file_size_bytes =
+            resolve_max_file_size_bytes(configured_max_file_size_bytes, on_vercel);
         let default_timeout = if on_vercel {
             DEFAULT_VERCEL_TASK_TIMEOUT_SECONDS
         } else {
@@ -186,6 +189,14 @@ impl AppConfig {
 
 pub fn is_vercel_runtime() -> bool {
     env::var("VERCEL").is_ok() || env::var("VERCEL_ENV").is_ok()
+}
+
+pub fn resolve_max_file_size_bytes(configured: u64, on_vercel: bool) -> u64 {
+    if on_vercel {
+        configured.min(MAX_VERCEL_FILE_SIZE_BYTES)
+    } else {
+        configured
+    }
 }
 
 pub fn resolve_task_timeout_seconds(configured: u64, on_vercel: bool) -> u64 {
@@ -279,7 +290,8 @@ fn parse_max_file_size(value: &str) -> Result<u64, AppError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_bind_addr, parse_max_file_size, DEFAULT_BIND_ADDR, DEFAULT_MAX_FILE_SIZE_BYTES,
+        parse_bind_addr, parse_max_file_size, resolve_max_file_size_bytes, DEFAULT_BIND_ADDR,
+        DEFAULT_MAX_FILE_SIZE_BYTES,
     };
     use crate::error::AppError;
     use std::net::SocketAddr;
@@ -319,6 +331,22 @@ mod tests {
     #[test]
     fn has_a_nonzero_default_file_size_limit() {
         assert_eq!(DEFAULT_MAX_FILE_SIZE_BYTES, 50 * 1024 * 1024);
+    }
+
+    #[test]
+    fn clamps_file_upload_size_under_vercel_function_body_limit() {
+        assert_eq!(
+            resolve_max_file_size_bytes(50 * 1024 * 1024, true),
+            4 * 1024 * 1024
+        );
+        assert_eq!(
+            resolve_max_file_size_bytes(2 * 1024 * 1024, true),
+            2 * 1024 * 1024
+        );
+        assert_eq!(
+            resolve_max_file_size_bytes(50 * 1024 * 1024, false),
+            50 * 1024 * 1024
+        );
     }
 
     #[test]

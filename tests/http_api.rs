@@ -2909,3 +2909,43 @@ async fn direct_upload_blocks_untrusted_urls_unauthorized_tokens_and_cleans_inva
     assert_eq!(bad_status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(!blob_items.read().await.contains_key(&bad_path));
 }
+
+#[tokio::test]
+async fn invalid_upload_authorization_attempt_does_not_consume_valid_token() {
+    let state = AppState::with_limits(1024 * 1024, Arc::new(Semaphore::new(2))).unwrap();
+    let (file_id, _) = state.files.new_file_id_and_path("txt").unwrap();
+    let auth = state
+        .files
+        .create_upload_authorization_async(
+            file_id.clone(),
+            "notes.txt".to_owned(),
+            "txt".to_owned(),
+            1024 * 1024,
+            Some("session-user-alpha".to_owned()),
+        )
+        .await
+        .unwrap();
+
+    let invalid = state
+        .files
+        .consume_upload_authorization_async(&file_id, "incorrect-token", Some("session-user-alpha"))
+        .await;
+    assert!(invalid.is_err());
+
+    let consumed = state
+        .files
+        .consume_upload_authorization_async(&file_id, &auth.auth_token, Some("session-user-alpha"))
+        .await
+        .expect("the valid token must remain usable after an invalid attempt");
+    assert_eq!(consumed.file_id, file_id);
+
+    let replay = state
+        .files
+        .consume_upload_authorization_async(
+            &file_id,
+            &auth.auth_token,
+            Some("session-user-alpha"),
+        )
+        .await;
+    assert!(replay.is_err(), "a consumed token must not be reusable");
+}
