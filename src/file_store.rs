@@ -1137,7 +1137,9 @@ impl FileStore {
                         }
                     }
                 }
-            } else if item.pathname.starts_with("meta/consumed-") && item.pathname.ends_with(".json") {
+            } else if item.pathname.starts_with("meta/consumed-")
+                && item.pathname.ends_with(".json")
+            {
                 if let Ok(bytes) = blob.get_bytes(&item.url).await {
                     if let Ok(marker) = serde_json::from_slice::<serde_json::Value>(&bytes) {
                         if marker["expiresAtUnix"].as_u64().unwrap_or(0) <= now_unix {
@@ -1280,7 +1282,8 @@ impl FileStore {
                 || current.owner_id.as_deref() != auth.owner_id.as_deref()
             {
                 return Err(AppError::FileAccess {
-                    detail: "upload authorization changed before it could be consumed".to_owned(),
+                    detail: "upload authorization changed before it could be consumed"
+                        .to_owned(),
                 });
             }
             state.auth_tokens.remove(file_id);
