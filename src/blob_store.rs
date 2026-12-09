@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use reqwest::Client;
+use reqwest::{redirect::Policy, Client, Url};
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
@@ -43,6 +43,7 @@ impl BlobClient {
     pub fn new(token: String, api_base: Option<String>) -> Result<Self, AppError> {
         let http = Client::builder()
             .timeout(Duration::from_secs(30))
+            .redirect(Policy::none())
             .build()
             .map_err(|err| AppError::Configuration {
                 detail: format!("failed to build Vercel Blob HTTP client: {err}"),
@@ -51,6 +52,14 @@ impl BlobClient {
             .unwrap_or_else(|| DEFAULT_BLOB_API_BASE.to_owned())
             .trim_end_matches('/')
             .to_owned();
+        let parsed_base = Url::parse(&base).map_err(|err| AppError::Configuration {
+            detail: format!("invalid Vercel Blob API base URL: {err}"),
+        })?;
+        if base == DEFAULT_BLOB_API_BASE && parsed_base.scheme() != "https" {
+            return Err(AppError::Configuration {
+                detail: "Vercel Blob API base must use HTTPS".to_owned(),
+            });
+        }
         Ok(Self {
             http,
             token,
@@ -99,7 +108,70 @@ impl BlobClient {
             })
     }
 
+    pub fn validate_blob_url(
+        &self,
+        blob_url: &str,
+        expected_pathname: Option<&str>,
+    ) -> Result<(), AppError> {
+        let parsed = Url::parse(blob_url).map_err(|_| AppError::FileAccess {
+            detail: "invalid Blob URL".to_owned(),
+        })?;
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(AppError::FileAccess {
+                detail: "Blob URL must not contain credentials".to_owned(),
+            });
+        }
+        if parsed.path().contains("..") {
+            return Err(AppError::FileAccess {
+                detail: "Blob URL contains invalid path traversal".to_owned(),
+            });
+        }
+        let host = parsed.host_str().ok_or_else(|| AppError::FileAccess {
+            detail: "Blob URL is missing host".to_owned(),
+        })?;
+        if self.api_base == DEFAULT_BLOB_API_BASE {
+            if parsed.scheme() != "https" {
+                return Err(AppError::FileAccess {
+                    detail: "Blob URL must use HTTPS".to_owned(),
+                });
+            }
+            let valid_vercel_host =
+                host == "blob.vercel-storage.com" || host.ends_with(".blob.vercel-storage.com");
+            if !valid_vercel_host {
+                return Err(AppError::FileAccess {
+                    detail: format!("unexpected Blob host: {host}"),
+                });
+            }
+        } else {
+            let base = Url::parse(&self.api_base).map_err(|_| AppError::FileAccess {
+                detail: "invalid configured Blob API base".to_owned(),
+            })?;
+            if parsed.scheme() != base.scheme()
+                || parsed.host_str() != base.host_str()
+                || parsed.port_or_known_default() != base.port_or_known_default()
+            {
+                return Err(AppError::FileAccess {
+                    detail: format!("Blob URL host/origin mismatch: {host}"),
+                });
+            }
+        }
+        if let Some(expected) = expected_pathname {
+            let expected_clean = expected.trim_start_matches('/');
+            let actual_clean = parsed.path().trim_start_matches('/');
+            let matches_exact = actual_clean == expected_clean
+                || (self.api_base != DEFAULT_BLOB_API_BASE
+                    && actual_clean == format!("blob/{expected_clean}"));
+            if !matches_exact {
+                return Err(AppError::FileAccess {
+                    detail: "Blob URL pathname does not match expected upload path".to_owned(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     pub async fn get_bytes(&self, blob_url: &str) -> Result<Vec<u8>, AppError> {
+        self.validate_blob_url(blob_url, None)?;
         let res = self
             .http
             .get(blob_url)
@@ -183,5 +255,51 @@ impl BlobClient {
             });
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BlobClient;
+
+    #[test]
+    fn validates_vercel_blob_urls_and_rejects_untrusted_hosts_and_traversal() {
+        let client = BlobClient::new("token".to_owned(), None).unwrap();
+        assert!(client
+            .validate_blob_url(
+                "https://store123.private.blob.vercel-storage.com/uploads/abc.pdf",
+                Some("uploads/abc.pdf")
+            )
+            .is_ok());
+        assert!(client
+            .validate_blob_url(
+                "http://store123.private.blob.vercel-storage.com/uploads/abc.pdf",
+                Some("uploads/abc.pdf")
+            )
+            .is_err());
+        assert!(client
+            .validate_blob_url(
+                "https://evil.example.com/uploads/abc.pdf",
+                Some("uploads/abc.pdf")
+            )
+            .is_err());
+        assert!(client
+            .validate_blob_url(
+                "https://store123.private.blob.vercel-storage.com/uploads/../secret.pdf",
+                Some("uploads/abc.pdf")
+            )
+            .is_err());
+        assert!(client
+            .validate_blob_url(
+                "https://user:pass@store123.private.blob.vercel-storage.com/uploads/abc.pdf",
+                Some("uploads/abc.pdf")
+            )
+            .is_err());
+        assert!(client
+            .validate_blob_url(
+                "https://store123.private.blob.vercel-storage.com/uploads/other.pdf",
+                Some("uploads/abc.pdf")
+            )
+            .is_err());
     }
 }

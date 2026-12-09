@@ -545,12 +545,16 @@ pub struct UploadAuthorizeRequest {
 #[serde(rename_all = "camelCase")]
 pub struct UploadCompleteRequest {
     pub file_id: String,
-    pub file_name: String,
-    pub blob_url: String,
+    pub authorization_token: String,
+    #[serde(default)]
+    pub file_name: Option<String>,
+    #[serde(default)]
+    pub blob_url: Option<String>,
 }
 
 pub async fn upload_authorize(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(payload): Json<UploadAuthorizeRequest>,
 ) -> ApiResult<ApiResponse<Value>> {
     let (file_name, extension) = validate_upload_name(&payload.file_name)?;
@@ -562,6 +566,17 @@ pub async fn upload_authorize(
         return Err(ApiError::too_large());
     }
     let (file_id, _path) = state.files.new_file_id_and_path(&extension)?;
+    let owner_id = extract_owner_id(&headers);
+    let auth = state
+        .files
+        .create_upload_authorization_async(
+            file_id.clone(),
+            file_name.clone(),
+            extension.clone(),
+            state.config.max_file_size_bytes,
+            owner_id,
+        )
+        .await?;
     let pathname = format!("uploads/{file_id}.{extension}");
     Ok((
         StatusCode::OK,
@@ -570,7 +585,9 @@ pub async fn upload_authorize(
                 "fileId": file_id,
                 "fileName": file_name,
                 "pathname": pathname,
-                "maxBytes": state.config.max_file_size_bytes,
+                "maxBytes": auth.max_bytes,
+                "expiresAtUnix": auth.expires_at_unix,
+                "authorizationToken": auth.auth_token,
                 "directBlobSupported": state.files.has_blob(),
             }),
             "upload authorized",
@@ -584,24 +601,56 @@ pub async fn upload_complete(
     Json(payload): Json<UploadCompleteRequest>,
 ) -> ApiResult<ApiResponse<Value>> {
     validate_id(&payload.file_id)?;
-    let (file_name, extension) = validate_upload_name(&payload.file_name)?;
-    let format = allowed_format(&extension)?;
+    let owner_id = extract_owner_id(&headers);
+    let auth = state
+        .files
+        .consume_upload_authorization_async(
+            &payload.file_id,
+            &payload.authorization_token,
+            owner_id.as_deref(),
+        )
+        .await
+        .map_err(|err| ApiError::forbidden(err.to_string()))?;
+
+    if let Some(provided_name) = payload.file_name.as_deref() {
+        let (clean_name, _) = validate_upload_name(provided_name)?;
+        if clean_name != auth.file_name {
+            return Err(ApiError::forbidden(
+                "file name does not match upload authorization",
+            ));
+        }
+    }
+
+    let format = allowed_format(&auth.extension)?;
     let blob = state
         .files
         .blob_client()
         .ok_or_else(|| ApiError::bad_request("blob storage is not configured"))?;
-    let bytes = blob.get_bytes(&payload.blob_url).await?;
+    let expected_pathname = format!("uploads/{}.{}", auth.file_id, auth.extension);
+    if let Some(provided_url) = payload.blob_url.as_deref() {
+        blob.validate_blob_url(provided_url, Some(&expected_pathname))
+            .map_err(|err| ApiError::forbidden(err.to_string()))?;
+    }
+
+    let item = blob
+        .find_exact(&expected_pathname)
+        .await?
+        .ok_or_else(|| ApiError::not_found("authorized upload blob"))?;
+    let bytes = blob.get_bytes(&item.url).await?;
     if bytes.is_empty() {
+        let _ = blob.delete_urls(&[item.url]).await;
         return Err(ApiError::invalid_file("uploaded file is empty"));
     }
-    if bytes.len() as u64 > state.config.max_file_size_bytes {
+    if bytes.len() as u64 > auth.max_bytes {
+        let _ = blob.delete_urls(&[item.url]).await;
         return Err(ApiError::too_large());
     }
+
     let path = state
         .files
         .root()
         .join("files")
-        .join(format!("{}.{extension}", payload.file_id));
+        .join(format!("{}.{}", auth.file_id, auth.extension));
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent)
             .await
@@ -610,14 +659,20 @@ pub async fn upload_complete(
     tokio::fs::write(&path, &bytes)
         .await
         .map_err(|_| ApiError::internal())?;
-    let validated =
-        match validate_file(&path, &file_name, &state.validation_policy(vec![format])).await {
-            Ok(v) => v,
-            Err(error) => {
-                let _ = state.files.remove_file(&path);
-                return Err(error.into());
-            }
-        };
+    let validated = match validate_file(
+        &path,
+        &auth.file_name,
+        &state.validation_policy(vec![format]),
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(error) => {
+            let _ = state.files.remove_file(&path);
+            let _ = blob.delete_urls(&[item.url]).await;
+            return Err(error.into());
+        }
+    };
     let spreadsheet_metadata = match input_format(validated.format) {
         Some(fmt) => match spreadsheet_calculator::inspect_file(
             path.clone(),
@@ -630,31 +685,32 @@ pub async fn upload_complete(
             Ok(m) => Some(m),
             Err(error) => {
                 let _ = state.files.remove_file(&path);
+                let _ = blob.delete_urls(&[item.url]).await;
                 return Err(error.into());
             }
         },
         None => None,
     };
-    let owner_id = extract_owner_id(&headers);
+
     let artifact = FileArtifact {
-        id: payload.file_id.clone(),
+        id: auth.file_id.clone(),
         path: path.clone(),
-        file_name,
+        file_name: auth.file_name,
         extension: validated.format.extension().to_owned(),
         content_type: validated.format.content_type().to_owned(),
         size_bytes: validated.metadata.size_bytes,
         created_at_unix: created_at_unix(),
         expires_at_unix: expires_at_unix(),
         spreadsheet_metadata,
-        owner_id,
+        owner_id: auth.owner_id,
     };
     state.files.insert_file(artifact)?;
     state
         .files
-        .persist_file_to_blob(&payload.file_id)
+        .persist_file_to_blob(&auth.file_id)
         .await
         .map_err(ApiError::from)?;
-    let stored = state.files.file(&payload.file_id).map_err(ApiError::from)?;
+    let stored = state.files.file(&auth.file_id).map_err(ApiError::from)?;
     Ok((
         StatusCode::CREATED,
         Json(SuccessEnvelope::new(

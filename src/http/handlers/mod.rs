@@ -112,7 +112,7 @@ pub(crate) const SESSION_COOKIE_NAME: &str = "fileflow_sid";
 pub(crate) const SESSION_HEADER_NAME: &str = "x-fileflow-session";
 
 fn is_valid_session_token(token: &str) -> bool {
-    !token.is_empty()
+    token.len() >= 16
         && token.len() <= 128
         && token
             .bytes()

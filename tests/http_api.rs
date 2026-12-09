@@ -2721,3 +2721,191 @@ async fn upload_authorize_validates_name_and_size() {
     .await;
     assert_eq!(too_big_status, StatusCode::PAYLOAD_TOO_LARGE);
 }
+
+#[tokio::test]
+async fn direct_upload_blocks_untrusted_urls_unauthorized_tokens_and_cleans_invalid_blobs() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::net::TcpListener;
+
+    // Spin up an attacker server to verify BLOB_READ_WRITE_TOKEN is NEVER sent to it
+    let attacker_hit = Arc::new(AtomicBool::new(false));
+    let attacker_hit_clone = Arc::clone(&attacker_hit);
+    let attacker_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let attacker_addr = attacker_listener.local_addr().unwrap();
+    let attacker_app = Router::new().fallback(move || {
+        let flag = Arc::clone(&attacker_hit_clone);
+        async move {
+            flag.store(true, Ordering::SeqCst);
+            StatusCode::OK
+        }
+    });
+    tokio::spawn(async move {
+        let _ = axum::serve(attacker_listener, attacker_app).await;
+    });
+
+    let (blob_base, blob_items) = spawn_mock_blob_server().await;
+    let mut cfg_a = config(1024 * 1024);
+    cfg_a.blob_token = Some("vercel_blob_rw_secret_token".to_owned());
+    cfg_a.blob_api_base = Some(blob_base.clone());
+    let mut reg_a = TaskRegistry::new();
+    engines::register_processors(&mut reg_a, 1024 * 1024).unwrap();
+    let instance_a =
+        http::router(AppState::new(cfg_a, Arc::new(reg_a), Arc::new(Semaphore::new(2))).unwrap());
+
+    let mut cfg_b = config(1024 * 1024);
+    cfg_b.blob_token = Some("vercel_blob_rw_secret_token".to_owned());
+    cfg_b.blob_api_base = Some(blob_base);
+    let mut reg_b = TaskRegistry::new();
+    engines::register_processors(&mut reg_b, 1024 * 1024).unwrap();
+    let instance_b =
+        http::router(AppState::new(cfg_b, Arc::new(reg_b), Arc::new(Semaphore::new(2))).unwrap());
+
+    // 1. Authorize upload as session-user-alpha
+    let (auth_status, auth_json) = send(
+        instance_a.clone(),
+        Request::post("/api/files/upload-authorize")
+            .header("content-type", "application/json")
+            .header("x-fileflow-session", "session-user-alpha")
+            .body(Body::from(
+                json!({ "fileName": "clean.txt", "sizeBytes": 12 }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(auth_status, StatusCode::OK);
+    let file_id = auth_json["data"]["fileId"].as_str().unwrap().to_owned();
+    let auth_token = auth_json["data"]["authorizationToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let pathname = auth_json["data"]["pathname"].as_str().unwrap().to_owned();
+
+    // Seed valid uploaded bytes in mock Blob store
+    blob_items
+        .write()
+        .await
+        .insert(pathname.clone(), b"hello world\n".to_vec());
+
+    // 2. Malicious blobUrl to attacker host is rejected and NEVER contacts attacker
+    let (evil_status, _) = send(
+        instance_b.clone(),
+        Request::post("/api/files/upload-complete")
+            .header("content-type", "application/json")
+            .header("x-fileflow-session", "session-user-alpha")
+            .body(Body::from(
+                json!({
+                    "fileId": file_id,
+                    "authorizationToken": auth_token,
+                    "blobUrl": format!("http://{attacker_addr}/uploads/{file_id}.txt")
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(evil_status, StatusCode::FORBIDDEN);
+    assert!(!attacker_hit.load(Ordering::SeqCst));
+
+    // Re-authorize because single-use token was consumed above
+    let (auth_status2, auth_json2) = send(
+        instance_a.clone(),
+        Request::post("/api/files/upload-authorize")
+            .header("content-type", "application/json")
+            .header("x-fileflow-session", "session-user-alpha")
+            .body(Body::from(
+                json!({ "fileName": "clean.txt", "sizeBytes": 12 }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(auth_status2, StatusCode::OK);
+    let file_id2 = auth_json2["data"]["fileId"].as_str().unwrap().to_owned();
+    let auth_token2 = auth_json2["data"]["authorizationToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let pathname2 = auth_json2["data"]["pathname"].as_str().unwrap().to_owned();
+    blob_items
+        .write()
+        .await
+        .insert(pathname2.clone(), b"hello world\n".to_vec());
+
+    // 3. Complete upload on cold instance B without passing any blobUrl at all!
+    let (ok_status, ok_json) = send(
+        instance_b.clone(),
+        Request::post("/api/files/upload-complete")
+            .header("content-type", "application/json")
+            .header("x-fileflow-session", "session-user-alpha")
+            .body(Body::from(
+                json!({
+                    "fileId": file_id2,
+                    "authorizationToken": auth_token2
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(ok_status, StatusCode::CREATED);
+    assert_eq!(ok_json["data"]["file"]["fileId"], file_id2);
+
+    // 4. Delete from instance A and verify cold instance B returns 404
+    let (del_status, _) = send(
+        instance_a.clone(),
+        Request::delete(format!("/api/files/{file_id2}"))
+            .header("x-fileflow-session", "session-user-alpha")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(del_status, StatusCode::OK);
+    let (after_del_status, _) = send(
+        instance_b.clone(),
+        Request::get(format!("/api/files/{file_id2}"))
+            .header("x-fileflow-session", "session-user-alpha")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(after_del_status, StatusCode::NOT_FOUND);
+
+    // 5. Failed upload validation (binary disguised as .txt) deletes orphaned Blob
+    let (_, bad_auth) = send(
+        instance_a.clone(),
+        Request::post("/api/files/upload-authorize")
+            .header("content-type", "application/json")
+            .header("x-fileflow-session", "session-user-alpha")
+            .body(Body::from(
+                json!({ "fileName": "bad.txt", "sizeBytes": 16 }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    let bad_id = bad_auth["data"]["fileId"].as_str().unwrap().to_owned();
+    let bad_token = bad_auth["data"]["authorizationToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let bad_path = bad_auth["data"]["pathname"].as_str().unwrap().to_owned();
+    blob_items
+        .write()
+        .await
+        .insert(bad_path.clone(), vec![0x00, 0xFF, 0x00, 0xFE, 0x01, 0x02]);
+    let (bad_status, _) = send(
+        instance_b,
+        Request::post("/api/files/upload-complete")
+            .header("content-type", "application/json")
+            .header("x-fileflow-session", "session-user-alpha")
+            .body(Body::from(
+                json!({
+                    "fileId": bad_id,
+                    "authorizationToken": bad_token
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(bad_status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(!blob_items.read().await.contains_key(&bad_path));
+}

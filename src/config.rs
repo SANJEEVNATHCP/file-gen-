@@ -25,6 +25,8 @@ const CRON_SECRET_ENV: &str = "CRON_SECRET";
 
 const DEFAULT_MAX_CONCURRENT_TASKS: usize = 4;
 const DEFAULT_TASK_TIMEOUT_SECONDS: u64 = 300;
+const DEFAULT_VERCEL_TASK_TIMEOUT_SECONDS: u64 = 45;
+const MAX_VERCEL_TASK_TIMEOUT_SECONDS: u64 = 50;
 const DEFAULT_SPREADSHEET_CONCURRENCY: usize = 2;
 const DEFAULT_ARTIFACT_TTL_SECONDS: u64 = 1800;
 const DEFAULT_CLEANUP_INTERVAL_SECONDS: u64 = 60;
@@ -128,8 +130,14 @@ impl AppConfig {
         };
         let max_concurrent_tasks =
             parse_positive_usize(MAX_CONCURRENT_TASKS_ENV, DEFAULT_MAX_CONCURRENT_TASKS)?;
-        let task_timeout_seconds =
-            parse_positive_u64(TASK_TIMEOUT_SECONDS_ENV, DEFAULT_TASK_TIMEOUT_SECONDS)?;
+        let on_vercel = is_vercel_runtime();
+        let default_timeout = if on_vercel {
+            DEFAULT_VERCEL_TASK_TIMEOUT_SECONDS
+        } else {
+            DEFAULT_TASK_TIMEOUT_SECONDS
+        };
+        let raw_timeout = parse_positive_u64(TASK_TIMEOUT_SECONDS_ENV, default_timeout)?;
+        let task_timeout_seconds = resolve_task_timeout_seconds(raw_timeout, on_vercel);
         let spreadsheet_concurrency =
             parse_positive_usize(SPREADSHEET_CONCURRENCY_ENV, DEFAULT_SPREADSHEET_CONCURRENCY)?;
         let storage_root = match env::var(STORAGE_ROOT_ENV) {
@@ -173,6 +181,18 @@ impl AppConfig {
             blob_api_base,
             cron_secret,
         })
+    }
+}
+
+pub fn is_vercel_runtime() -> bool {
+    env::var("VERCEL").is_ok() || env::var("VERCEL_ENV").is_ok()
+}
+
+pub fn resolve_task_timeout_seconds(configured: u64, on_vercel: bool) -> u64 {
+    if on_vercel {
+        configured.clamp(1, MAX_VERCEL_TASK_TIMEOUT_SECONDS)
+    } else {
+        configured
     }
 }
 
@@ -299,5 +319,12 @@ mod tests {
     #[test]
     fn has_a_nonzero_default_file_size_limit() {
         assert_eq!(DEFAULT_MAX_FILE_SIZE_BYTES, 50 * 1024 * 1024);
+    }
+
+    #[test]
+    fn clamps_task_timeout_safely_under_vercel_function_limit() {
+        assert_eq!(super::resolve_task_timeout_seconds(300, true), 50);
+        assert_eq!(super::resolve_task_timeout_seconds(45, true), 45);
+        assert_eq!(super::resolve_task_timeout_seconds(300, false), 300);
     }
 }

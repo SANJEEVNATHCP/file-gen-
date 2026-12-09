@@ -58,12 +58,24 @@ pub struct ResultArtifact {
     pub owner_id: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UploadAuthorization {
+    pub file_id: String,
+    pub file_name: String,
+    pub extension: String,
+    pub max_bytes: u64,
+    pub auth_token: String,
+    pub owner_id: Option<String>,
+    pub expires_at_unix: u64,
+}
+
 #[derive(Default)]
 struct StoreState {
     files: HashMap<String, StoredFile>,
     uploads: HashMap<String, StoredUpload>,
     results: HashMap<String, StoredResult>,
     active_ids: HashMap<String, usize>,
+    auth_tokens: HashMap<String, UploadAuthorization>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -835,13 +847,8 @@ impl FileStore {
     }
 
     pub async fn resolve_file_async(&self, id: &str) -> Result<FileArtifact, ArtifactLookupError> {
-        match self.file(id) {
-            Ok(artifact) if artifact.path.exists() => return Ok(artifact),
-            Err(ArtifactLookupError::Expired) => return Err(ArtifactLookupError::Expired),
-            _ => {}
-        }
         let Some(blob) = &self.inner.blob else {
-            return Err(ArtifactLookupError::NotFound);
+            return self.file(id);
         };
         let meta_path = format!("meta/file-{id}.json");
         let Some(meta_item) = blob
@@ -849,8 +856,14 @@ impl FileStore {
             .await
             .map_err(|e| ArtifactLookupError::Internal(e.to_string()))?
         else {
+            let _ = self.delete_file(id);
             return Err(ArtifactLookupError::NotFound);
         };
+        match self.file(id) {
+            Ok(artifact) if artifact.path.exists() => return Ok(artifact),
+            Err(ArtifactLookupError::Expired) => return Err(ArtifactLookupError::Expired),
+            _ => {}
+        }
         let meta_bytes = blob
             .get_bytes(&meta_item.url)
             .await
@@ -917,13 +930,8 @@ impl FileStore {
         &self,
         id: &str,
     ) -> Result<ResultArtifact, ArtifactLookupError> {
-        match self.result(id) {
-            Ok(artifact) if artifact.path.exists() => return Ok(artifact),
-            Err(ArtifactLookupError::Expired) => return Err(ArtifactLookupError::Expired),
-            _ => {}
-        }
         let Some(blob) = &self.inner.blob else {
-            return Err(ArtifactLookupError::NotFound);
+            return self.result(id);
         };
         let meta_path = format!("meta/result-{id}.json");
         let Some(meta_item) = blob
@@ -931,8 +939,14 @@ impl FileStore {
             .await
             .map_err(|e| ArtifactLookupError::Internal(e.to_string()))?
         else {
+            let _ = self.delete_result(id);
             return Err(ArtifactLookupError::NotFound);
         };
+        match self.result(id) {
+            Ok(artifact) if artifact.path.exists() => return Ok(artifact),
+            Err(ArtifactLookupError::Expired) => return Err(ArtifactLookupError::Expired),
+            _ => {}
+        }
         let meta_bytes = blob
             .get_bytes(&meta_item.url)
             .await
@@ -1114,12 +1128,125 @@ impl FileStore {
                         }
                     }
                 }
+            } else if item.pathname.starts_with("meta/auth-") && item.pathname.ends_with(".json") {
+                if let Ok(bytes) = blob.get_bytes(&item.url).await {
+                    if let Ok(auth) = serde_json::from_slice::<UploadAuthorization>(&bytes) {
+                        if auth.expires_at_unix <= now_unix {
+                            urls_to_delete.push(item.url);
+                            report.removed_uploads += 1;
+                        }
+                    }
+                }
             }
         }
         if !urls_to_delete.is_empty() {
             blob.delete_urls(&urls_to_delete).await?;
         }
         Ok(report)
+    }
+
+    pub async fn create_upload_authorization_async(
+        &self,
+        file_id: String,
+        file_name: String,
+        extension: String,
+        max_bytes: u64,
+        owner_id: Option<String>,
+    ) -> Result<UploadAuthorization, AppError> {
+        let auth_token = random_id();
+        let auth = UploadAuthorization {
+            file_id: file_id.clone(),
+            file_name,
+            extension,
+            max_bytes,
+            auth_token,
+            owner_id,
+            expires_at_unix: unix_now() + 300,
+        };
+        if let Some(blob) = &self.inner.blob {
+            let bytes = serde_json::to_vec(&auth).map_err(|e| AppError::Processing {
+                task_type: "storage".to_owned(),
+                detail: e.to_string(),
+            })?;
+            blob.put_bytes(
+                &format!("meta/auth-{file_id}.json"),
+                "application/json",
+                bytes,
+            )
+            .await?;
+        }
+        let mut state = self.lock_state()?;
+        state.auth_tokens.insert(file_id, auth.clone());
+        Ok(auth)
+    }
+
+    pub async fn consume_upload_authorization_async(
+        &self,
+        file_id: &str,
+        auth_token: &str,
+        req_owner: Option<&str>,
+    ) -> Result<UploadAuthorization, AppError> {
+        let now_unix = unix_now();
+        let local_auth = {
+            let mut state = self.lock_state()?;
+            state.auth_tokens.remove(file_id)
+        };
+        let (auth, blob_meta_url) = match local_auth {
+            Some(a) => {
+                let url = if let Some(blob) = &self.inner.blob {
+                    blob.find_exact(&format!("meta/auth-{file_id}.json"))
+                        .await?
+                        .map(|i| i.url)
+                } else {
+                    None
+                };
+                (a, url)
+            }
+            None => {
+                let Some(blob) = &self.inner.blob else {
+                    return Err(AppError::FileAccess {
+                        detail: "upload was not authorized".to_owned(),
+                    });
+                };
+                let Some(item) = blob
+                    .find_exact(&format!("meta/auth-{file_id}.json"))
+                    .await?
+                else {
+                    return Err(AppError::FileAccess {
+                        detail: "upload was not authorized".to_owned(),
+                    });
+                };
+                let bytes = blob.get_bytes(&item.url).await?;
+                let parsed: UploadAuthorization =
+                    serde_json::from_slice(&bytes).map_err(|e| AppError::Processing {
+                        task_type: "storage".to_owned(),
+                        detail: e.to_string(),
+                    })?;
+                (parsed, Some(item.url))
+            }
+        };
+
+        if let (Some(blob), Some(url)) = (&self.inner.blob, blob_meta_url) {
+            let _ = blob.delete_urls(&[url]).await;
+        }
+        if auth.expires_at_unix <= now_unix {
+            return Err(AppError::FileAccess {
+                detail: "upload authorization has expired".to_owned(),
+            });
+        }
+        if auth.auth_token != auth_token {
+            return Err(AppError::FileAccess {
+                detail: "invalid upload authorization token".to_owned(),
+            });
+        }
+        if let Some(expected_owner) = auth.owner_id.as_deref() {
+            if req_owner != Some(expected_owner) {
+                return Err(AppError::FileAccess {
+                    detail: "upload authorization belongs to a different session".to_owned(),
+                });
+            }
+        }
+        Ok(auth)
     }
 
     fn cleanup_abandoned_jobs(&self, max_age: Duration) -> usize {
