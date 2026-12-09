@@ -1197,29 +1197,30 @@ impl FileStore {
         req_owner: Option<&str>,
     ) -> Result<UploadAuthorization, AppError> {
         let now_unix = unix_now();
-        let (auth, auth_meta_url) = if let Some(blob) = &self.inner.blob {
-            let item = blob
-                .find_exact(&format!("meta/auth-{file_id}.json"))
-                .await?
-                .ok_or_else(|| AppError::FileAccess {
-                    detail: "upload was not authorized or has already been used".to_owned(),
+        let (auth, auth_meta_url) =
+            if let Some(blob) = &self.inner.blob {
+                let item = blob
+                    .find_exact(&format!("meta/auth-{file_id}.json"))
+                    .await?
+                    .ok_or_else(|| AppError::FileAccess {
+                        detail: "upload was not authorized or has already been used".to_owned(),
+                    })?;
+                let bytes = blob.get_bytes(&item.url).await?;
+                let auth: UploadAuthorization =
+                    serde_json::from_slice(&bytes).map_err(|e| AppError::Processing {
+                        task_type: "storage".to_owned(),
+                        detail: e.to_string(),
+                    })?;
+                (auth, Some(item.url))
+            } else {
+                let state = self.lock_state()?;
+                let auth = state.auth_tokens.get(file_id).cloned().ok_or_else(|| {
+                    AppError::FileAccess {
+                        detail: "upload was not authorized or has already been used".to_owned(),
+                    }
                 })?;
-            let bytes = blob.get_bytes(&item.url).await?;
-            let auth: UploadAuthorization =
-                serde_json::from_slice(&bytes).map_err(|e| AppError::Processing {
-                    task_type: "storage".to_owned(),
-                    detail: e.to_string(),
-                })?;
-            (auth, Some(item.url))
-        } else {
-            let state = self.lock_state()?;
-            let auth = state.auth_tokens.get(file_id).cloned().ok_or_else(|| {
-                AppError::FileAccess {
-                    detail: "upload was not authorized or has already been used".to_owned(),
-                }
-            })?;
-            (auth, None)
-        };
+                (auth, None)
+            };
 
         // Validate all caller-controlled values before consuming the authorization.
         if auth.file_id != file_id || auth.expires_at_unix <= now_unix {
@@ -1272,11 +1273,12 @@ impl FileStore {
         } else {
             // In local mode, validate and remove while holding the same mutex.
             let mut state = self.lock_state()?;
-            let current = state.auth_tokens.get(file_id).ok_or_else(|| {
-                AppError::FileAccess {
+            let current = state
+                .auth_tokens
+                .get(file_id)
+                .ok_or_else(|| AppError::FileAccess {
                     detail: "upload authorization has already been used".to_owned(),
-                }
-            })?;
+                })?;
             if current.auth_token != auth_token
                 || current.expires_at_unix <= now_unix
                 || current.owner_id.as_deref() != auth.owner_id.as_deref()
