@@ -1,7 +1,7 @@
 use axum::{
     body::Body,
     extract::{Path, State},
-    http::{header, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::Response,
     Json,
 };
@@ -13,14 +13,23 @@ use crate::http::{
     state::AppState,
 };
 
-use super::{safe_output_name, validate_id};
+use super::{extract_owner_id, safe_output_name, validate_id, verify_owner};
 
 pub async fn get_result(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(result_id): Path<String>,
 ) -> ApiResult<ApiResponse<ResultData>> {
     validate_id(&result_id)?;
-    let artifact = state.files.result(&result_id).map_err(ApiError::from)?;
+    let artifact = state
+        .files
+        .resolve_result_async(&result_id)
+        .await
+        .map_err(ApiError::from)?;
+    verify_owner(
+        artifact.owner_id.as_deref(),
+        extract_owner_id(&headers).as_deref(),
+    )?;
     Ok((
         StatusCode::OK,
         Json(SuccessEnvelope::new(
@@ -32,10 +41,19 @@ pub async fn get_result(
 
 pub async fn download(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(result_id): Path<String>,
 ) -> ApiResult<Response> {
     validate_id(&result_id)?;
-    let artifact = state.files.result(&result_id).map_err(ApiError::from)?;
+    let artifact = state
+        .files
+        .resolve_result_async(&result_id)
+        .await
+        .map_err(ApiError::from)?;
+    verify_owner(
+        artifact.owner_id.as_deref(),
+        extract_owner_id(&headers).as_deref(),
+    )?;
     let file = tokio::fs::File::open(&artifact.path)
         .await
         .map_err(|error| {
@@ -64,12 +82,23 @@ pub async fn download(
 
 pub async fn delete_result(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(result_id): Path<String>,
 ) -> ApiResult<ApiResponse<serde_json::Value>> {
     validate_id(&result_id)?;
+    let artifact = state
+        .files
+        .resolve_result_async(&result_id)
+        .await
+        .map_err(ApiError::from)?;
+    verify_owner(
+        artifact.owner_id.as_deref(),
+        extract_owner_id(&headers).as_deref(),
+    )?;
     state
         .files
-        .delete_result(&result_id)
+        .delete_result_async(&result_id)
+        .await
         .map_err(ApiError::from)?;
     Ok((
         StatusCode::OK,

@@ -8,7 +8,7 @@ use std::{
 
 use axum::{
     extract::{multipart::MultipartRejection, Multipart, Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     Json,
 };
 use serde_json::{json, Value};
@@ -31,8 +31,8 @@ use crate::{
 };
 
 use super::{
-    content_type_for, input_format, safe_output_name, stream_field, validate_id,
-    validate_upload_name,
+    content_type_for, extract_owner_id, input_format, safe_output_name, stream_field, validate_id,
+    validate_upload_name, verify_owner,
 };
 
 pub async fn list(State(state): State<AppState>) -> ApiResult<Json<SuccessEnvelope<TaskListData>>> {
@@ -69,12 +69,14 @@ pub async fn configuration(
 
 pub async fn validate(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(task_id): Path<String>,
     Json(body): Json<TaskValidateRequest>,
 ) -> ApiResult<Json<SuccessEnvelope<TaskValidateResponse>>> {
     validate_task_id_param(&task_id)?;
     let processor = state.registry.get(&task_id).map_err(ApiError::from)?;
     let meta = processor.metadata();
+    let owner_id = extract_owner_id(&headers);
 
     let requested_ids = collect_file_ids(body.input_file_id.as_deref(), &body.input_file_ids);
     let mut field_errors = BTreeMap::new();
@@ -90,7 +92,12 @@ pub async fn validate(
 
     for id in &requested_ids {
         validate_id(id)?;
-        let artifact = state.files.file(id).map_err(ApiError::from)?;
+        let artifact = state
+            .files
+            .resolve_file_async(id)
+            .await
+            .map_err(ApiError::from)?;
+        verify_owner(artifact.owner_id.as_deref(), owner_id.as_deref())?;
         if !meta.supported_input_formats.is_empty()
             && !meta
                 .supported_input_formats
@@ -177,12 +184,14 @@ pub async fn validate(
 
 pub async fn preview(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(task_id): Path<String>,
     Json(body): Json<TaskValidateRequest>,
 ) -> ApiResult<Json<SuccessEnvelope<TaskValidateResponse>>> {
     validate_task_id_param(&task_id)?;
     let processor = state.registry.get(&task_id).map_err(ApiError::from)?;
     let meta = processor.metadata();
+    let owner_id = extract_owner_id(&headers);
 
     let requested_ids = collect_file_ids(body.input_file_id.as_deref(), &body.input_file_ids);
     let mut field_errors = BTreeMap::new();
@@ -198,7 +207,12 @@ pub async fn preview(
 
     for id in &requested_ids {
         validate_id(id)?;
-        let artifact = state.files.file(id).map_err(ApiError::from)?;
+        let artifact = state
+            .files
+            .resolve_file_async(id)
+            .await
+            .map_err(ApiError::from)?;
+        verify_owner(artifact.owner_id.as_deref(), owner_id.as_deref())?;
         if !meta.supported_input_formats.is_empty()
             && !meta
                 .supported_input_formats
@@ -301,12 +315,14 @@ pub async fn preview(
 
 pub async fn process(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(task_id): Path<String>,
     Json(body): Json<TaskProcessRequest>,
 ) -> ApiResult<(StatusCode, Json<SuccessEnvelope<JobData>>)> {
     validate_task_id_param(&task_id)?;
     let processor = state.registry.get(&task_id).map_err(ApiError::from)?;
     let meta = processor.metadata();
+    let owner_id = extract_owner_id(&headers);
 
     let requested_ids = collect_file_ids(body.input_file_id.as_deref(), &body.input_file_ids);
     if requested_ids.is_empty() {
@@ -377,13 +393,17 @@ pub async fn process(
             state.files.remove_job_dir(&workspace);
             return Err(error);
         }
-        let stored = match state.files.file(id) {
+        let stored = match state.files.resolve_file_async(id).await {
             Ok(artifact) => artifact,
             Err(error) => {
                 state.files.remove_job_dir(&workspace);
                 return Err(error.into());
             }
         };
+        if let Err(error) = verify_owner(stored.owner_id.as_deref(), owner_id.as_deref()) {
+            state.files.remove_job_dir(&workspace);
+            return Err(error);
+        }
         if !meta.supported_input_formats.is_empty()
             && !meta
                 .supported_input_formats
@@ -461,6 +481,7 @@ pub async fn process(
         &input_metadata,
         &source_ids,
         &task_id,
+        owner_id.as_deref(),
     )
     .await
     {
@@ -477,8 +498,10 @@ pub async fn process(
 
 pub async fn execute_workflow(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(body): Json<WorkflowExecuteRequest>,
 ) -> ApiResult<(StatusCode, Json<SuccessEnvelope<JobData>>)> {
+    let owner_id = extract_owner_id(&headers);
     if body.steps.is_empty() || body.steps.len() > 10 {
         return Err(ApiError::invalid_parameters(
             "workflow must contain between 1 and 10 steps",
@@ -506,13 +529,17 @@ pub async fn execute_workflow(
             state.files.remove_job_dir(&workspace);
             return Err(error);
         }
-        let stored = match state.files.file(id) {
+        let stored = match state.files.resolve_file_async(id).await {
             Ok(artifact) => artifact,
             Err(error) => {
                 state.files.remove_job_dir(&workspace);
                 return Err(error.into());
             }
         };
+        if let Err(error) = verify_owner(stored.owner_id.as_deref(), owner_id.as_deref()) {
+            state.files.remove_job_dir(&workspace);
+            return Err(error);
+        }
         let path = workspace.join(format!(
             "input-{}.{}",
             current_files.len(),
@@ -677,6 +704,7 @@ pub async fn execute_workflow(
                 &initial_metadata,
                 &source_ids,
                 &last_task_id,
+                owner_id.as_deref(),
             )
             .await
             {
@@ -699,9 +727,11 @@ pub async fn execute_workflow(
 
 pub async fn process_batch(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(task_id): Path<String>,
     Json(body): Json<BatchProcessRequest>,
 ) -> ApiResult<(StatusCode, Json<SuccessEnvelope<BatchProcessResponse>>)> {
+    let owner_id = extract_owner_id(&headers);
     validate_task_id_param(&task_id)?;
     let _ = state.registry.get(&task_id).map_err(ApiError::from)?;
     if body.items.is_empty() || body.items.len() > 50 {
@@ -740,6 +770,7 @@ pub async fn process_batch(
         };
         match process(
             State(state.clone()),
+            headers.clone(),
             Path(task_id.clone()),
             Json(single_req),
         )
@@ -777,7 +808,10 @@ pub async fn process_batch(
     let mut bundle_result_id = None;
     let mut bundle_download_url = None;
     if body.bundle_zip && !succeeded_result_ids.is_empty() {
-        if let Ok(bundle) = create_batch_zip_bundle(&state, &task_id, &succeeded_result_ids).await {
+        if let Ok(bundle) =
+            create_batch_zip_bundle(&state, &task_id, &succeeded_result_ids, owner_id.as_deref())
+                .await
+        {
             bundle_download_url = bundle.download_urls.first().cloned();
             bundle_result_id = Some(bundle.result_id);
         }
@@ -814,12 +848,13 @@ async fn create_batch_zip_bundle(
     state: &AppState,
     task_id: &str,
     result_ids: &[String],
+    owner_id: Option<&str>,
 ) -> ApiResult<JobData> {
     let (_, workspace) = state.files.new_job_dir()?;
     let mut source_paths = Vec::with_capacity(result_ids.len());
     let mut input_meta = Vec::with_capacity(result_ids.len());
     for rid in result_ids {
-        if let Ok(artifact) = state.files.result(rid) {
+        if let Ok(artifact) = state.files.resolve_result_async(rid).await {
             input_meta.push(FileMetadata {
                 file_name: artifact.file_name.clone(),
                 content_type: Some(artifact.content_type.clone()),
@@ -868,7 +903,16 @@ async fn create_batch_zip_bundle(
         }],
     };
     let source_ids: Vec<String> = result_ids.to_vec();
-    persist_outputs(state, &workspace, output, &input_meta, &source_ids, task_id).await
+    persist_outputs(
+        state,
+        &workspace,
+        output,
+        &input_meta,
+        &source_ids,
+        task_id,
+        owner_id,
+    )
+    .await
 }
 
 fn validate_task_id_param(task_id: &str) -> ApiResult<()> {
@@ -1282,9 +1326,11 @@ async fn build_preview(
 
 pub async fn execute(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(task_id): Path<String>,
     multipart: Result<Multipart, MultipartRejection>,
 ) -> ApiResult<(StatusCode, Json<SuccessEnvelope<JobData>>)> {
+    let owner_id = extract_owner_id(&headers);
     if task_id.is_empty()
         || task_id.len() > 64
         || !task_id
@@ -1308,6 +1354,7 @@ pub async fn execute(
 
     let result = read_multipart(
         &state,
+        owner_id.as_deref(),
         &mut multipart,
         processor.supported_input_formats(),
         &workspace,
@@ -1363,6 +1410,7 @@ pub async fn execute(
         &input_metadata,
         &source_ids,
         &task_id,
+        owner_id.as_deref(),
     )
     .await
     {
@@ -1379,6 +1427,7 @@ pub async fn execute(
 
 async fn read_multipart(
     state: &AppState,
+    owner_id: Option<&str>,
     multipart: &mut Multipart,
     supported: &'static [&'static str],
     workspace: &std::path::Path,
@@ -1456,7 +1505,12 @@ async fn read_multipart(
                 let id = String::from_utf8(bytes.to_vec())
                     .map_err(|_| ApiError::bad_request("file ID is invalid"))?;
                 validate_id(id.trim())?;
-                let stored = state.files.file(id.trim()).map_err(ApiError::from)?;
+                let stored = state
+                    .files
+                    .resolve_file_async(id.trim())
+                    .await
+                    .map_err(ApiError::from)?;
+                verify_owner(stored.owner_id.as_deref(), owner_id)?;
                 let extension = stored.extension.clone();
                 let path = workspace.join(format!("input-{}.{}", files.len(), extension));
                 tokio::fs::copy(&stored.path, &path)
@@ -1492,6 +1546,7 @@ async fn persist_outputs(
     input_metadata: &[FileMetadata],
     source_ids: &[String],
     task_id: &str,
+    owner_id: Option<&str>,
 ) -> ApiResult<JobData> {
     if output.files.is_empty() {
         return Err(ApiError::internal());
@@ -1542,8 +1597,14 @@ async fn persist_outputs(
             error: None,
             created_at_unix: created_at_unix(),
             expires_at_unix: expires_at_unix(),
+            owner_id: owner_id.map(str::to_owned),
         };
         state.files.insert_result(artifact)?;
+        state
+            .files
+            .persist_result_to_blob(&result_id)
+            .await
+            .map_err(ApiError::from)?;
         outputs.push(OutputFileDto {
             filename: file_name,
             size_bytes,

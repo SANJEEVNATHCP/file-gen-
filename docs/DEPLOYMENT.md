@@ -1,126 +1,68 @@
-# FileFlow Deployment & Storage Architecture
+# FileFlow Single-Vercel Deployment & Storage Architecture
 
 ## Architecture Overview
 
-FileFlow separates static frontend delivery on **Vercel** from the CPU/memory-intensive **Rust + Axum** processing backend:
+FileFlow runs as a **single Vercel project** serving both the static frontend (`design/`) and the Rust + Axum API (`api/axum.rs`) on the same origin, backed by **private Vercel Blob storage** and ephemeral `/tmp` per-job workspaces:
 
 ```text
-                  USER
+                  USER (Browser)
                     |
                     v
-             VERCEL FRONTEND (design/)
-             HTML / CSS / JS
+         SINGLE VERCEL DOMAIN
+      +-------------+-------------+
+      |                           |
+      v                           v
+ Static Frontend           Rust + Axum Function
+   (design/)                 (api/axum.rs)
+                                  |
+                    +-------------+-------------+
+                    |                           |
+                    v                           v
+           Private Vercel Blob         Ephemeral /tmp
+       (uploads/, results/, meta/)    (per-job workspace)
+                    ^
                     |
-                    | HTTPS API (CORS-protected)
-                    v
-          RUST AXUM BACKEND (Container)
-          Separate deployment (PORT / FILEWORK_BIND_ADDR)
-                    |
-          +---------+---------+
-          |                   |
-          v                   v
-     FILE STORAGE        PROCESSING
-   (FILEWORK_STORAGE_ROOT) ENGINES
-          |
-          v
-    RESULT DOWNLOAD
+          Vercel Cron (hourly)
+          GET /api/cron/cleanup
 ```
 
-- **Vercel** hosts the static `design/` directory (`vercel.json`) with `Framework Preset: Other` and no build step.
-- **Rust + Axum Backend** runs in a container (`Dockerfile`) and automatically binds `0.0.0.0:$PORT` when `PORT` is provided (or `FILEWORK_BIND_ADDR` when set).
-- **Shared Storage (`FILEWORK_STORAGE_ROOT`)**: Stores uploaded blobs (`files/`), job workspaces (`jobs/`), and persisted artifact metadata (`meta/file-{id}.json`, `meta/result-{id}.json`). Multi-instance backend deployments **must** mount genuinely shared persistent storage (e.g., EFS/NFS/managed persistent volume); a single-node local Docker volume is not shared across separate machines, and Vercel's ephemeral filesystem must never be used for uploads or results.
-- **Background Cleanup Worker**: Runs every `FILEWORK_CLEANUP_INTERVAL_SECONDS` (default `60`s), removing expired uploads, expired results, and abandoned job directories older than `FILEWORK_ARTIFACT_TTL_SECONDS` (default `1800`s) while protecting active jobs via `ActiveFileGuard`.
+- **Static Frontend (`design/`)**: Served directly by Vercel (`outputDirectory: "design"`). `design/api-config.js` resolves to same-origin (`""`) in production so all `/api/...`, `/health`, and `/ready` requests stay on one Vercel domain.
+- **Rust + Axum Function (`api/axum.rs`)**: Compiled with the official `vercel_runtime = "2"` (`features = ["axum"]`) and `VercelLayer`, reusing `filework_backend::http::router(state)` without duplicating routes or processors.
+- **Private Vercel Blob Storage (`src/blob_store.rs`)**: Stores uploaded files (`uploads/{id}.{ext}`), processed results (`results/{id}.{ext}`), and durable metadata JSON (`meta/file-{id}.json`, `meta/result-{id}.json`) using `x-access: private`. `BLOB_READ_WRITE_TOKEN` is server-only and never exposed to client JavaScript.
+- **Session Ownership Isolation**: Browser requests send `X-FileFlow-Session` (or `fileflow_sid` cookie), persisted in `owner_id` on file and result metadata so one user cannot read, process, download, or delete another user's artifacts (`403 FORBIDDEN`).
+- **Scheduled Cleanup (`GET /api/cron/cleanup`)**: Configured in `vercel.json` (`0 * * * *`), secured via `Authorization: Bearer <CRON_SECRET>` (`401 UNAUTHORIZED` otherwise). Expired artifacts are also rejected (`410 GONE`) and deleted lazily at access time if accessed before the hourly cron runs.
 
 ---
 
-## A. Deploy Frontend to Vercel
+## Runtime Limits & Processor Compatibility
+
+- **Function Execution Limit**: `vercel.json` sets `maxDuration: 60` seconds and `memory: 1024` MB for `api/axum.rs` (requires Vercel Pro for 60s; Hobby plans are capped lower by Vercel).
+- **Request Body Limit**: Standard Vercel Function request payloads are capped at 4.5 MB. For larger files, use `POST /api/files/upload-authorize` and `POST /api/files/upload-complete` with direct-to-Blob uploads.
+- **External Binary Limitation (`soffice`)**: Processors `powerpoint.format_converter` and `powerpoint.slide_image_exporter` require LibreOffice (`soffice`), which is not bundled in the standard Vercel Rust runtime and will return an unavailable/error response in serverless environments unless run in a container with LibreOffice installed.
+- **Cron Precision**: Vercel Cron runs on an hourly schedule (`0 * * * *`), not exact-second deletion; expiry is strictly enforced on every read/download/process request.
+
+---
+
+## Deploying to Vercel
 
 1. Import `https://github.com/SANJEEVNATHCP/file-gen-` in Vercel.
-2. Select branch `main`.
-3. Set **Root Directory** to `./`.
-4. Select **Framework Preset**: `Other`.
-5. Leave **Build Command** and **Install Command** empty (`None`).
-6. Set **Output Directory** to `design`.
-7. Configure the backend URL in HTML metadata (`design/*.html`) or runtime config before deploying:
-   ```html
-   <meta name="fileflow-api-base" content="https://YOUR-BACKEND-DOMAIN" />
-   ```
-   (Or set `window.FILEFLOW_API_BASE = "https://YOUR-BACKEND-DOMAIN";`). Note: if `FILEFLOW_API_BASE` is not configured in production, `design/api-config.js` will refuse to fall back to `localhost` and will show a clear configuration error.
-8. Deploy and verify `https://YOUR-FRONTEND-DOMAIN/index.html` and `https://YOUR-FRONTEND-DOMAIN/task.html?id=pdf.extract_pages`.
+2. Select branch `main`, **Root Directory**: `./`, **Framework Preset**: `Other`, **Output Directory**: `design`.
+3. Add a **Private** Vercel Blob store to the project so Vercel sets `BLOB_READ_WRITE_TOKEN`.
+4. Add a random secret environment variable `CRON_SECRET` in Vercel Project Settings (used by Vercel Cron when calling `/api/cron/cleanup`).
+5. Optional environment variables:
+   - `FILEWORK_MAX_FILE_SIZE_BYTES` (default `52428800`)
+   - `FILEWORK_ARTIFACT_TTL_SECONDS` (default `1800`)
+   - `FILEWORK_TASK_TIMEOUT_SECONDS` (default `300`; keep below Vercel `maxDuration` in production, e.g. `55`)
+6. Deploy and verify `GET https://<your-domain>/health` and `GET https://<your-domain>/api/tasks`.
 
 ---
 
-## B. Deploy Rust Backend
+## Local Development
 
-1. Build the Docker image:
-   ```bash
-   docker build -t fileflow-backend .
-   ```
-2. Deploy to a container-compatible hosting provider (Railway, Render, Fly.io, Cloud Run, or VM).
-3. Configure environment variables:
-   - `PORT=3000` (provided automatically by most container hosts; binds `0.0.0.0:$PORT`).
-   - `FILEWORK_STORAGE_ROOT=/data/filework` (mounted persistent/shared volume).
-   - `FILEWORK_CORS_ALLOWED_ORIGIN=https://YOUR-FRONTEND-DOMAIN` (exact Vercel origin, no `*` wildcard).
-   - `FILEWORK_DEV_CORS_ORIGIN=http://127.0.0.1:5500` (optional local dev origin).
-   - `FILEWORK_ARTIFACT_TTL_SECONDS=1800`
-   - `FILEWORK_CLEANUP_INTERVAL_SECONDS=60`
-4. Verify the health endpoint:
-   ```bash
-   curl -i https://YOUR-BACKEND-DOMAIN/health
-   ```
-   Expected response: `200 OK` with body `ok`.
+Local Axum development (`src/main.rs`) remains unchanged:
 
----
+```bash
+cargo run
+```
 
-## C. Connect Frontend and Backend
-
-Ensure:
-1. `<meta name="fileflow-api-base" content="https://YOUR-BACKEND-DOMAIN" />` (or `window.FILEFLOW_API_BASE`) matches the exact HTTPS backend origin (no trailing slash).
-2. `FILEWORK_CORS_ALLOWED_ORIGIN` on the Rust backend matches the exact HTTPS Vercel frontend origin (`https://YOUR-FRONTEND-DOMAIN`).
-
----
-
-## D. Verify Deployment & Common Errors
-
-- **CORS errors**: Confirm `FILEWORK_CORS_ALLOWED_ORIGIN` matches the exact browser `Origin` header (scheme + host + port, no trailing slash).
-- **404 API routes**: Confirm `design/api-config.js` resolved `https://YOUR-BACKEND-DOMAIN` and requests are not going to the Vercel static origin.
-- **502/503 backend errors**: Check container health (`GET /health`), `PORT` binding, and `FILEWORK_TASK_TIMEOUT_SECONDS`.
-- **Missing static assets**: Confirm Vercel **Output Directory** is `design` and **Root Directory** is `./`.
-- **Upload failures**: Check `FILEWORK_MAX_FILE_SIZE_BYTES` (default 50 MiB) and valid file extension/magic-byte signature.
-- **Backend URL misconfiguration**: Open browser DevTools Console/Network; if `FileFlowApi.resolveConfig().configured` is `false`, set `window.FILEFLOW_API_BASE` or `<meta name="fileflow-api-base">`.
-- **Storage persistence failures**: Verify `FILEWORK_STORAGE_ROOT` is writable and backed by persistent/shared storage across instances.
-
----
-
-## E. Frontend API Endpoint Inventory
-
-All frontend API requests resolve through `design/api-config.js` (`window.FileFlowApi`):
-
-| Feature | Method | Path | Caller |
-|---|---|---|---|
-| Health check | `GET` | `/health` | `spreadsheet-api.js` |
-| Task listing | `GET` | `/api/tasks` | `mega-menu.js` |
-| Task configuration | `GET` | `/api/tasks/{id}/configuration` | `task.js` |
-| File upload | `POST` | `/api/files/upload` | `task.js`, `spreadsheet-api.js` |
-| File inspection | `GET` | `/api/files/{id}/inspect` | `task.js` |
-| Raw preview | `GET` | `/api/files/{id}/raw` | `task.js` |
-| PDF page thumbnail | `GET` | `/api/files/{id}/pdf/page/{page}` | `task.js` |
-| Validate config | `POST` | `/api/tasks/{id}/validate` | `task.js` |
-| Output preview | `POST` | `/api/tasks/{id}/preview` | `task.js` |
-| Run single task | `POST` | `/api/tasks/{id}/process` | `task.js` |
-| Run batch | `POST` | `/api/tasks/{id}/batch` | `task.js` |
-| Run workflow chain | `POST` | `/api/workflows/execute` | `task.js` |
-| Result download | `GET` | `/api/results/{id}/download` | `task.js`, `spreadsheet-api.js` |
-| Spreadsheet metadata | `GET` | `/api/spreadsheet/{id}/metadata` | `spreadsheet-api.js` |
-| Spreadsheet preview | `GET` | `/api/spreadsheet/{id}/preview` | `spreadsheet-api.js` |
-| Spreadsheet calculate | `POST` | `/api/spreadsheet/{id}/calculate` | `spreadsheet-api.js` |
-
----
-
-## F. Production Launch Checklist
-
-- [ ] Rust container deployed with `PORT` and persistent `FILEWORK_STORAGE_ROOT`.
-- [ ] `GET https://YOUR-BACKEND-DOMAIN/health` returns `200 OK` (`ok`).
-- [ ] `FILEWORK_CORS_ALLOWED_ORIGIN` matches the exact Vercel `https://` origin.
-- [ ] `<meta name="fileflow-api-base" content="https://YOUR-BACKEND-DOMAIN">` (or `window.FILEFLOW_API_BASE`) configured in Vercel frontend.
-- [ ] Verified upload → inspect → preview → process → download from the live Vercel URL.
+This binds `127.0.0.1:3000` (or `0.0.0.0:$PORT` when `PORT` is set), serves `design/` directly, and uses local `/tmp` storage unless `BLOB_READ_WRITE_TOKEN` is set.

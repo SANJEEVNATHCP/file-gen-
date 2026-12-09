@@ -275,6 +275,7 @@ async fn calculate(
         error: None,
         created_at_unix: crate::file_store::created_at_unix(),
         expires_at_unix: expires_at,
+        owner_id: None,
     };
     if let Err(error) = state.files.insert_result(result) {
         cleanup_file(&state.files, &output_path).await;

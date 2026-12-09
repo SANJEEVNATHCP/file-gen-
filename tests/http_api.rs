@@ -24,6 +24,9 @@ fn config(max_bytes: u64) -> AppConfig {
         storage_root: None,
         artifact_ttl_seconds: 1800,
         cleanup_interval_seconds: 60,
+        blob_token: None,
+        blob_api_base: None,
+        cron_secret: None,
     }
 }
 
@@ -2237,6 +2240,9 @@ async fn archive_preview_and_multi_instance_shared_storage_work() {
             storage_root: Some(root),
             artifact_ttl_seconds: 1800,
             cleanup_interval_seconds: 60,
+            blob_token: None,
+            blob_api_base: None,
+            cron_secret: None,
         };
         let state =
             filework_backend::http::AppState::new(cfg, std::sync::Arc::new(registry), concurrency)
@@ -2398,4 +2404,320 @@ async fn cors_supports_production_and_dev_origins_and_rejects_unknown() {
         "https://fileflow.vercel.app"
     );
     assert_eq!(ok_res.headers()["vary"], "Origin");
+}
+
+async fn spawn_mock_blob_server() -> (
+    String,
+    Arc<tokio::sync::RwLock<std::collections::HashMap<String, Vec<u8>>>>,
+) {
+    use axum::{
+        body::Bytes,
+        extract::{Path as AxumPath, Query as AxumQuery, State as AxumState},
+        routing::{get, post, put},
+        Json,
+    };
+    use std::collections::HashMap;
+    use tokio::sync::RwLock;
+
+    #[derive(Clone)]
+    struct MockBlobState {
+        base_url: String,
+        items: Arc<RwLock<HashMap<String, Vec<u8>>>>,
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    let items = Arc::new(RwLock::new(HashMap::new()));
+    let state = MockBlobState {
+        base_url: base_url.clone(),
+        items: Arc::clone(&items),
+    };
+
+    #[derive(serde::Deserialize)]
+    struct ListQ {
+        prefix: Option<String>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct DeleteBody {
+        urls: Vec<String>,
+    }
+
+    async fn list_blobs(
+        AxumState(st): AxumState<MockBlobState>,
+        AxumQuery(q): AxumQuery<ListQ>,
+    ) -> Json<Value> {
+        let prefix = q.prefix.unwrap_or_default();
+        let guard = st.items.read().await;
+        let blobs = guard
+            .iter()
+            .filter(|(k, _)| k.starts_with(&prefix))
+            .map(|(k, v)| {
+                json!({
+                    "url": format!("{}/blob/{k}", st.base_url),
+                    "pathname": k,
+                    "size": v.len(),
+                })
+            })
+            .collect::<Vec<_>>();
+        Json(json!({ "blobs": blobs }))
+    }
+
+    async fn put_blob(
+        AxumState(st): AxumState<MockBlobState>,
+        AxumPath(pathname): AxumPath<String>,
+        body: Bytes,
+    ) -> Json<Value> {
+        st.items
+            .write()
+            .await
+            .insert(pathname.clone(), body.to_vec());
+        Json(json!({
+            "url": format!("{}/blob/{pathname}", st.base_url),
+            "pathname": pathname,
+            "contentType": "application/octet-stream",
+        }))
+    }
+
+    async fn get_blob(
+        AxumState(st): AxumState<MockBlobState>,
+        AxumPath(pathname): AxumPath<String>,
+    ) -> Result<Vec<u8>, StatusCode> {
+        st.items
+            .read()
+            .await
+            .get(&pathname)
+            .cloned()
+            .ok_or(StatusCode::NOT_FOUND)
+    }
+
+    async fn delete_blobs(
+        AxumState(st): AxumState<MockBlobState>,
+        Json(body): Json<DeleteBody>,
+    ) -> Json<Value> {
+        let mut guard = st.items.write().await;
+        let prefix = format!("{}/blob/", st.base_url);
+        for url in body.urls {
+            if let Some(key) = url.strip_prefix(&prefix) {
+                guard.remove(key);
+            }
+        }
+        Json(json!({}))
+    }
+
+    let router = Router::new()
+        .route("/", get(list_blobs))
+        .route("/delete", post(delete_blobs))
+        .route("/blob/{*pathname}", get(get_blob))
+        .route("/{*pathname}", put(put_blob))
+        .with_state(state);
+
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    (base_url, items)
+}
+
+#[tokio::test]
+async fn vercel_blob_persists_across_cold_instance_restarts() {
+    let (blob_base, blob_items) = spawn_mock_blob_server().await;
+
+    let mut cfg_a = config(1024 * 1024);
+    cfg_a.blob_token = Some("vercel_blob_rw_test_token".to_owned());
+    cfg_a.blob_api_base = Some(blob_base.clone());
+    let mut reg_a = TaskRegistry::new();
+    engines::register_processors(&mut reg_a, 1024 * 1024).unwrap();
+    let instance_a =
+        http::router(AppState::new(cfg_a, Arc::new(reg_a), Arc::new(Semaphore::new(2))).unwrap());
+
+    // Instance B has completely separate empty /tmp storage, sharing ONLY Blob
+    let mut cfg_b = config(1024 * 1024);
+    cfg_b.blob_token = Some("vercel_blob_rw_test_token".to_owned());
+    cfg_b.blob_api_base = Some(blob_base);
+    let mut reg_b = TaskRegistry::new();
+    engines::register_processors(&mut reg_b, 1024 * 1024).unwrap();
+    let instance_b =
+        http::router(AppState::new(cfg_b, Arc::new(reg_b), Arc::new(Semaphore::new(2))).unwrap());
+
+    // 1. Upload on instance A
+    let (status, upload_json) = send(
+        instance_a.clone(),
+        upload_request("notes.txt", "hello  world \n"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let file_id = upload_json["data"]["file"]["fileId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(blob_items
+        .read()
+        .await
+        .contains_key(&format!("meta/file-{file_id}.json")));
+
+    // 2. Inspect & process on fresh instance B (must hydrate from Blob!)
+    let (inspect_status, inspect_json) = send(
+        instance_b.clone(),
+        Request::get(format!("/api/files/{file_id}/inspect"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(inspect_status, StatusCode::OK);
+    assert_eq!(inspect_json["data"]["fileName"], "notes.txt");
+
+    let (proc_status, proc_json) = send(
+        instance_b.clone(),
+        Request::post("/api/tasks/text.format_converter/process")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "inputFileIds": [file_id],
+                    "properties": { "output_format": "html" }
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(proc_status, StatusCode::ACCEPTED);
+    let dl_url = proc_json["data"]["downloadUrls"][0].as_str().unwrap();
+
+    // 3. Download result back on instance A (must hydrate result from Blob!)
+    let dl_bytes = download_bytes(&instance_a, dl_url).await;
+    let dl_text = String::from_utf8_lossy(&dl_bytes);
+    assert!(dl_text.contains("hello") && dl_text.contains("world"));
+}
+
+#[tokio::test]
+async fn session_ownership_blocks_cross_user_access() {
+    let app = app(1024 * 1024);
+    let mut req = upload_request("secret.txt", "private user data");
+    req.headers_mut()
+        .insert("x-fileflow-session", "session-user-alpha".parse().unwrap());
+    let (status, upload_json) = send(app.clone(), req).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let file_id = upload_json["data"]["file"]["fileId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // User Beta cannot inspect User Alpha's file
+    let (beta_status, _) = send(
+        app.clone(),
+        Request::get(format!("/api/files/{file_id}/inspect"))
+            .header("x-fileflow-session", "session-user-beta")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(beta_status, StatusCode::FORBIDDEN);
+
+    // User Alpha can inspect it
+    let (alpha_status, _) = send(
+        app.clone(),
+        Request::get(format!("/api/files/{file_id}/inspect"))
+            .header("x-fileflow-session", "session-user-alpha")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(alpha_status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn cron_cleanup_requires_secret_and_deletes_expired_blobs() {
+    let (blob_base, blob_items) = spawn_mock_blob_server().await;
+    let mut cfg = config(1024 * 1024);
+    cfg.blob_token = Some("vercel_blob_rw_test_token".to_owned());
+    cfg.blob_api_base = Some(blob_base.clone());
+    cfg.cron_secret = Some("super-secret-cron-key".to_owned());
+    let app = http::router(
+        AppState::new(
+            cfg,
+            Arc::new(TaskRegistry::new()),
+            Arc::new(Semaphore::new(1)),
+        )
+        .unwrap(),
+    );
+
+    // 1. Missing or wrong secret -> 401
+    let (unauth_status, _) = send(
+        app.clone(),
+        Request::get("/api/cron/cleanup")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(unauth_status, StatusCode::UNAUTHORIZED);
+
+    // Seed an already-expired metadata + blob directly in mock Blob store
+    let expired_id = "deadbeef00000000deadbeef00000000";
+    let expired_path = format!("uploads/{expired_id}.txt");
+    let expired_meta = serde_json::to_vec(&json!({
+        "id": expired_id,
+        "path": "expired.txt",
+        "file_name": "expired.txt",
+        "extension": "txt",
+        "content_type": "text/plain",
+        "size_bytes": 3,
+        "created_at_unix": 1,
+        "expires_at_unix": 1,
+        "owner_id": null,
+        "blob_url": format!("{blob_base}/blob/{expired_path}"),
+        "blob_pathname": expired_path,
+    }))
+    .unwrap();
+    {
+        let mut guard = blob_items.write().await;
+        guard.insert(expired_path, b"old".to_vec());
+        guard.insert(format!("meta/file-{expired_id}.json"), expired_meta);
+    }
+
+    // 2. Authorized request -> 200 and deletes expired Blob + metadata
+    let (ok_status, ok_json) = send(
+        app.clone(),
+        Request::get("/api/cron/cleanup")
+            .header("authorization", "Bearer super-secret-cron-key")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(ok_status, StatusCode::OK);
+    assert!(ok_json["success"].as_bool().unwrap());
+    assert_eq!(ok_json["data"]["removedFiles"], 1);
+    assert!(blob_items.read().await.is_empty());
+}
+
+#[tokio::test]
+async fn upload_authorize_validates_name_and_size() {
+    let app = app(1024);
+    let (ok_status, ok_json) = send(
+        app.clone(),
+        Request::post("/api/files/upload-authorize")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({ "fileName": "report.pdf", "sizeBytes": 512 }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(ok_status, StatusCode::OK);
+    assert!(ok_json["data"]["pathname"]
+        .as_str()
+        .unwrap()
+        .ends_with(".pdf"));
+
+    let (too_big_status, _) = send(
+        app.clone(),
+        Request::post("/api/files/upload-authorize")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({ "fileName": "report.pdf", "sizeBytes": 2048 }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(too_big_status, StatusCode::PAYLOAD_TOO_LARGE);
 }

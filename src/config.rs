@@ -19,6 +19,9 @@ const SPREADSHEET_CONCURRENCY_ENV: &str = "FILEWORK_SPREADSHEET_CONCURRENCY";
 const STORAGE_ROOT_ENV: &str = "FILEWORK_STORAGE_ROOT";
 const ARTIFACT_TTL_SECONDS_ENV: &str = "FILEWORK_ARTIFACT_TTL_SECONDS";
 const CLEANUP_INTERVAL_SECONDS_ENV: &str = "FILEWORK_CLEANUP_INTERVAL_SECONDS";
+const BLOB_TOKEN_ENV: &str = "BLOB_READ_WRITE_TOKEN";
+const BLOB_API_BASE_ENV: &str = "FILEWORK_BLOB_API_BASE";
+const CRON_SECRET_ENV: &str = "CRON_SECRET";
 
 const DEFAULT_MAX_CONCURRENT_TASKS: usize = 4;
 const DEFAULT_TASK_TIMEOUT_SECONDS: u64 = 300;
@@ -38,6 +41,9 @@ pub struct AppConfig {
     pub storage_root: Option<PathBuf>,
     pub artifact_ttl_seconds: u64,
     pub cleanup_interval_seconds: u64,
+    pub blob_token: Option<String>,
+    pub blob_api_base: Option<String>,
+    pub cron_secret: Option<String>,
 }
 
 impl AppConfig {
@@ -148,6 +154,9 @@ impl AppConfig {
             CLEANUP_INTERVAL_SECONDS_ENV,
             DEFAULT_CLEANUP_INTERVAL_SECONDS,
         )?;
+        let blob_token = optional_non_empty_env(BLOB_TOKEN_ENV)?;
+        let blob_api_base = optional_non_empty_env(BLOB_API_BASE_ENV)?;
+        let cron_secret = optional_non_empty_env(CRON_SECRET_ENV)?;
 
         Ok(Self {
             bind_addr,
@@ -160,6 +169,9 @@ impl AppConfig {
             storage_root,
             artifact_ttl_seconds,
             cleanup_interval_seconds,
+            blob_token,
+            blob_api_base,
+            cron_secret,
         })
     }
 }
@@ -197,6 +209,23 @@ fn parse_positive_u64(name: &str, default: u64) -> Result<u64, AppError> {
             Ok(value)
         }
         Err(env::VarError::NotPresent) => Ok(default),
+        Err(error @ env::VarError::NotUnicode(_)) => Err(AppError::Configuration {
+            detail: error.to_string(),
+        }),
+    }
+}
+
+fn optional_non_empty_env(name: &str) -> Result<Option<String>, AppError> {
+    match env::var(name) {
+        Ok(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed.to_owned()))
+            }
+        }
+        Err(env::VarError::NotPresent) => Ok(None),
         Err(error @ env::VarError::NotUnicode(_)) => Err(AppError::Configuration {
             detail: error.to_string(),
         }),

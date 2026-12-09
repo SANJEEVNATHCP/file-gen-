@@ -1,3 +1,4 @@
+pub mod blob_store;
 pub mod config;
 pub mod engines;
 pub mod error;

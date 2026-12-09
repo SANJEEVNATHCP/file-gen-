@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::{
     extract::{rejection::JsonRejection, Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     Json,
 };
 
@@ -17,17 +17,24 @@ use crate::{
     validation::FileFormat,
 };
 
-use super::{input_format, validate_id};
+use super::{extract_owner_id, input_format, validate_id, verify_owner};
 
 pub async fn calculate(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(file_id): Path<String>,
     request: Result<Json<CalculateRequest>, JsonRejection>,
 ) -> ApiResult<(StatusCode, Json<SuccessEnvelope<CalculationData>>)> {
     validate_id(&file_id)?;
     let Json(request) =
         request.map_err(|_| ApiError::bad_request("request body must be valid JSON"))?;
-    let artifact = state.files.file(&file_id).map_err(ApiError::from)?;
+    let owner_id = extract_owner_id(&headers);
+    let artifact = state
+        .files
+        .resolve_file_async(&file_id)
+        .await
+        .map_err(ApiError::from)?;
+    verify_owner(artifact.owner_id.as_deref(), owner_id.as_deref())?;
     let format = FileFormat::from_extension(&artifact.extension)
         .and_then(input_format)
         .ok_or_else(|| ApiError::unsupported_format(&artifact.extension))?;
@@ -116,9 +123,14 @@ pub async fn calculate(
         error: None,
         created_at_unix: created_at_unix(),
         expires_at_unix: expires_at,
+        owner_id,
     };
     if let Err(error) = state.files.insert_result(result) {
         let _ = state.files.remove_file(&output_path);
+        return Err(error.into());
+    }
+    if let Err(error) = state.files.persist_result_to_blob(&result_id).await {
+        let _ = state.files.delete_result(&result_id);
         return Err(error.into());
     }
 

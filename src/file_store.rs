@@ -9,6 +9,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    blob_store::BlobClient,
     engines::spreadsheet_calculator::{InputFormat, OutputFormat, SpreadsheetMetadata},
     error::AppError,
 };
@@ -27,6 +28,7 @@ pub struct FileArtifact {
     pub created_at_unix: u64,
     pub expires_at_unix: u64,
     pub spreadsheet_metadata: Option<SpreadsheetMetadata>,
+    pub owner_id: Option<String>,
 }
 
 #[derive(Clone)]
@@ -53,6 +55,7 @@ pub struct ResultArtifact {
     pub error: Option<String>,
     pub created_at_unix: u64,
     pub expires_at_unix: u64,
+    pub owner_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -73,6 +76,12 @@ struct PersistedFileMeta {
     size_bytes: u64,
     created_at_unix: u64,
     expires_at_unix: u64,
+    #[serde(default)]
+    owner_id: Option<String>,
+    #[serde(default)]
+    blob_url: Option<String>,
+    #[serde(default)]
+    blob_pathname: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -86,6 +95,12 @@ struct PersistedResultMeta {
     error: Option<String>,
     created_at_unix: u64,
     expires_at_unix: u64,
+    #[serde(default)]
+    owner_id: Option<String>,
+    #[serde(default)]
+    blob_url: Option<String>,
+    #[serde(default)]
+    blob_pathname: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +150,7 @@ struct StoreInner {
     root: PathBuf,
     owned_ephemeral: bool,
     ttl: Duration,
+    blob: Option<BlobClient>,
     state: Mutex<StoreState>,
 }
 
@@ -162,6 +178,14 @@ impl FileStore {
     }
 
     pub fn with_root_and_ttl(root_opt: Option<PathBuf>, ttl: Duration) -> Result<Self, AppError> {
+        Self::with_options(root_opt, ttl, None)
+    }
+
+    pub fn with_options(
+        root_opt: Option<PathBuf>,
+        ttl: Duration,
+        blob: Option<BlobClient>,
+    ) -> Result<Self, AppError> {
         let (root, owned_ephemeral) = match root_opt {
             Some(path) => (path, false),
             None => (
@@ -183,11 +207,24 @@ impl FileStore {
                 root,
                 owned_ephemeral,
                 ttl,
+                blob,
                 state: Mutex::new(StoreState::default()),
             }),
         };
         let _ = store.cleanup_abandoned_jobs(if owned_ephemeral { Duration::ZERO } else { ttl });
         Ok(store)
+    }
+
+    pub fn has_blob(&self) -> bool {
+        self.inner.blob.is_some()
+    }
+
+    pub fn blob_client(&self) -> Option<&BlobClient> {
+        self.inner.blob.as_ref()
+    }
+
+    pub fn ttl(&self) -> Duration {
+        self.inner.ttl
     }
 
     pub fn root(&self) -> &Path {
@@ -616,6 +653,9 @@ impl FileStore {
             size_bytes: artifact.size_bytes,
             created_at_unix: artifact.created_at_unix,
             expires_at_unix: artifact.expires_at_unix,
+            owner_id: artifact.owner_id.clone(),
+            blob_url: None,
+            blob_pathname: None,
         };
         if let Ok(bytes) = serde_json::to_vec(&meta) {
             let _ = fs::write(self.file_meta_path(&artifact.id), bytes);
@@ -644,6 +684,7 @@ impl FileStore {
             created_at_unix: meta.created_at_unix,
             expires_at_unix: meta.expires_at_unix,
             spreadsheet_metadata: None,
+            owner_id: meta.owner_id,
         }))
     }
 
@@ -658,6 +699,9 @@ impl FileStore {
             error: artifact.error.clone(),
             created_at_unix: artifact.created_at_unix,
             expires_at_unix: artifact.expires_at_unix,
+            owner_id: artifact.owner_id.clone(),
+            blob_url: None,
+            blob_pathname: None,
         };
         if let Ok(bytes) = serde_json::to_vec(&meta) {
             let _ = fs::write(self.result_meta_path(&artifact.id), bytes);
@@ -690,7 +734,392 @@ impl FileStore {
             error: meta.error,
             created_at_unix: meta.created_at_unix,
             expires_at_unix: meta.expires_at_unix,
+            owner_id: meta.owner_id,
         }))
+    }
+
+    pub async fn persist_file_to_blob(&self, id: &str) -> Result<(), AppError> {
+        let Some(blob) = &self.inner.blob else {
+            return Ok(());
+        };
+        let artifact = match self.file(id) {
+            Ok(a) => a,
+            Err(ArtifactLookupError::Internal(detail)) => {
+                return Err(AppError::Processing {
+                    task_type: "storage".to_owned(),
+                    detail,
+                });
+            }
+            Err(_) => return Ok(()),
+        };
+        let bytes = fs::read(&artifact.path).map_err(file_access_error)?;
+        let pathname = format!("uploads/{}.{}", artifact.id, artifact.extension);
+        let put = blob
+            .put_bytes(&pathname, &artifact.content_type, bytes)
+            .await?;
+        let meta = PersistedFileMeta {
+            id: artifact.id.clone(),
+            path: artifact.path.clone(),
+            file_name: artifact.file_name.clone(),
+            extension: artifact.extension.clone(),
+            content_type: artifact.content_type.clone(),
+            size_bytes: artifact.size_bytes,
+            created_at_unix: artifact.created_at_unix,
+            expires_at_unix: artifact.expires_at_unix,
+            owner_id: artifact.owner_id.clone(),
+            blob_url: Some(put.url),
+            blob_pathname: Some(put.pathname),
+        };
+        let meta_bytes = serde_json::to_vec(&meta).map_err(|e| AppError::Processing {
+            task_type: "storage".to_owned(),
+            detail: e.to_string(),
+        })?;
+        blob.put_bytes(
+            &format!("meta/file-{}.json", artifact.id),
+            "application/json",
+            meta_bytes,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn persist_result_to_blob(&self, id: &str) -> Result<(), AppError> {
+        let Some(blob) = &self.inner.blob else {
+            return Ok(());
+        };
+        let artifact = match self.result(id) {
+            Ok(a) => a,
+            Err(ArtifactLookupError::Internal(detail)) => {
+                return Err(AppError::Processing {
+                    task_type: "storage".to_owned(),
+                    detail,
+                });
+            }
+            Err(_) => return Ok(()),
+        };
+        let bytes = fs::read(&artifact.path).map_err(file_access_error)?;
+        let ext = Path::new(&artifact.file_name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| !e.is_empty())
+            .unwrap_or("bin");
+        let pathname = format!("results/{}.{}", artifact.id, ext);
+        let put = blob
+            .put_bytes(&pathname, &artifact.content_type, bytes)
+            .await?;
+        let meta = PersistedResultMeta {
+            id: artifact.id.clone(),
+            path: artifact.path.clone(),
+            file_name: artifact.file_name.clone(),
+            content_type: artifact.content_type.clone(),
+            size_bytes: artifact.size_bytes,
+            source_ids: artifact.source_ids.clone(),
+            error: artifact.error.clone(),
+            created_at_unix: artifact.created_at_unix,
+            expires_at_unix: artifact.expires_at_unix,
+            owner_id: artifact.owner_id.clone(),
+            blob_url: Some(put.url),
+            blob_pathname: Some(put.pathname),
+        };
+        let meta_bytes = serde_json::to_vec(&meta).map_err(|e| AppError::Processing {
+            task_type: "storage".to_owned(),
+            detail: e.to_string(),
+        })?;
+        blob.put_bytes(
+            &format!("meta/result-{}.json", artifact.id),
+            "application/json",
+            meta_bytes,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn resolve_file_async(&self, id: &str) -> Result<FileArtifact, ArtifactLookupError> {
+        match self.file(id) {
+            Ok(artifact) if artifact.path.exists() => return Ok(artifact),
+            Err(ArtifactLookupError::Expired) => return Err(ArtifactLookupError::Expired),
+            _ => {}
+        }
+        let Some(blob) = &self.inner.blob else {
+            return Err(ArtifactLookupError::NotFound);
+        };
+        let meta_path = format!("meta/file-{id}.json");
+        let Some(meta_item) = blob
+            .find_exact(&meta_path)
+            .await
+            .map_err(|e| ArtifactLookupError::Internal(e.to_string()))?
+        else {
+            return Err(ArtifactLookupError::NotFound);
+        };
+        let meta_bytes = blob
+            .get_bytes(&meta_item.url)
+            .await
+            .map_err(|e| ArtifactLookupError::Internal(e.to_string()))?;
+        let meta: PersistedFileMeta = serde_json::from_slice(&meta_bytes)
+            .map_err(|e| ArtifactLookupError::Internal(e.to_string()))?;
+        let now_unix = unix_now();
+        if meta.expires_at_unix <= now_unix {
+            let mut urls = vec![meta_item.url];
+            if let Some(u) = meta.blob_url {
+                urls.push(u);
+            }
+            let _ = blob.delete_urls(&urls).await;
+            return Err(ArtifactLookupError::Expired);
+        }
+        let data_url = match meta.blob_url {
+            Some(ref u) => u.clone(),
+            None => {
+                let pathname = meta
+                    .blob_pathname
+                    .clone()
+                    .unwrap_or_else(|| format!("uploads/{id}.{}", meta.extension));
+                blob.find_exact(&pathname)
+                    .await
+                    .map_err(|e| ArtifactLookupError::Internal(e.to_string()))?
+                    .ok_or(ArtifactLookupError::NotFound)?
+                    .url
+            }
+        };
+        let bytes = blob
+            .get_bytes(&data_url)
+            .await
+            .map_err(|e| ArtifactLookupError::Internal(e.to_string()))?;
+        let files_dir = self.inner.root.join("files");
+        fs::create_dir_all(&files_dir).map_err(|e| ArtifactLookupError::Internal(e.to_string()))?;
+        let local_path = files_dir.join(format!("{}.{}", meta.id, meta.extension));
+        fs::write(&local_path, bytes).map_err(|e| ArtifactLookupError::Internal(e.to_string()))?;
+        let artifact = FileArtifact {
+            id: meta.id,
+            path: local_path,
+            file_name: meta.file_name,
+            extension: meta.extension,
+            content_type: meta.content_type,
+            size_bytes: meta.size_bytes,
+            created_at_unix: meta.created_at_unix,
+            expires_at_unix: meta.expires_at_unix,
+            spreadsheet_metadata: None,
+            owner_id: meta.owner_id,
+        };
+        let remaining = Duration::from_secs(artifact.expires_at_unix.saturating_sub(now_unix));
+        if let Ok(mut state) = self.lock_state() {
+            state.files.insert(
+                artifact.id.clone(),
+                StoredFile {
+                    artifact: artifact.clone(),
+                    expires_at: Instant::now() + remaining,
+                },
+            );
+        }
+        Ok(artifact)
+    }
+
+    pub async fn resolve_result_async(
+        &self,
+        id: &str,
+    ) -> Result<ResultArtifact, ArtifactLookupError> {
+        match self.result(id) {
+            Ok(artifact) if artifact.path.exists() => return Ok(artifact),
+            Err(ArtifactLookupError::Expired) => return Err(ArtifactLookupError::Expired),
+            _ => {}
+        }
+        let Some(blob) = &self.inner.blob else {
+            return Err(ArtifactLookupError::NotFound);
+        };
+        let meta_path = format!("meta/result-{id}.json");
+        let Some(meta_item) = blob
+            .find_exact(&meta_path)
+            .await
+            .map_err(|e| ArtifactLookupError::Internal(e.to_string()))?
+        else {
+            return Err(ArtifactLookupError::NotFound);
+        };
+        let meta_bytes = blob
+            .get_bytes(&meta_item.url)
+            .await
+            .map_err(|e| ArtifactLookupError::Internal(e.to_string()))?;
+        let meta: PersistedResultMeta = serde_json::from_slice(&meta_bytes)
+            .map_err(|e| ArtifactLookupError::Internal(e.to_string()))?;
+        let now_unix = unix_now();
+        if meta.expires_at_unix <= now_unix {
+            let mut urls = vec![meta_item.url];
+            if let Some(u) = meta.blob_url {
+                urls.push(u);
+            }
+            let _ = blob.delete_urls(&urls).await;
+            return Err(ArtifactLookupError::Expired);
+        }
+        let ext = Path::new(&meta.file_name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| !e.is_empty())
+            .unwrap_or("bin");
+        let data_url = match meta.blob_url {
+            Some(ref u) => u.clone(),
+            None => {
+                let pathname = meta
+                    .blob_pathname
+                    .clone()
+                    .unwrap_or_else(|| format!("results/{id}.{ext}"));
+                blob.find_exact(&pathname)
+                    .await
+                    .map_err(|e| ArtifactLookupError::Internal(e.to_string()))?
+                    .ok_or(ArtifactLookupError::NotFound)?
+                    .url
+            }
+        };
+        let bytes = blob
+            .get_bytes(&data_url)
+            .await
+            .map_err(|e| ArtifactLookupError::Internal(e.to_string()))?;
+        let local_path = self.inner.root.join(format!("{}.{}", meta.id, ext));
+        fs::write(&local_path, bytes).map_err(|e| ArtifactLookupError::Internal(e.to_string()))?;
+        let artifact = ResultArtifact {
+            id: meta.id,
+            path: local_path,
+            file_name: meta.file_name,
+            content_type: meta.content_type,
+            format: None,
+            worksheet: None,
+            status: "completed",
+            size_bytes: meta.size_bytes,
+            input_files: Vec::new(),
+            source_ids: meta.source_ids,
+            error: meta.error,
+            created_at_unix: meta.created_at_unix,
+            expires_at_unix: meta.expires_at_unix,
+            owner_id: meta.owner_id,
+        };
+        let remaining = Duration::from_secs(artifact.expires_at_unix.saturating_sub(now_unix));
+        if let Ok(mut state) = self.lock_state() {
+            state.results.insert(
+                artifact.id.clone(),
+                StoredResult {
+                    artifact: artifact.clone(),
+                    expires_at: Instant::now() + remaining,
+                },
+            );
+        }
+        Ok(artifact)
+    }
+
+    pub async fn delete_file_async(&self, id: &str) -> Result<(), ArtifactLookupError> {
+        let local_deleted = match self.delete_file(id) {
+            Ok(()) => true,
+            Err(ArtifactLookupError::NotFound) => false,
+            Err(e) => return Err(e),
+        };
+        let Some(blob) = &self.inner.blob else {
+            return if local_deleted {
+                Ok(())
+            } else {
+                Err(ArtifactLookupError::NotFound)
+            };
+        };
+        let meta_path = format!("meta/file-{id}.json");
+        let Some(meta_item) = blob
+            .find_exact(&meta_path)
+            .await
+            .map_err(|e| ArtifactLookupError::Internal(e.to_string()))?
+        else {
+            return if local_deleted {
+                Ok(())
+            } else {
+                Err(ArtifactLookupError::NotFound)
+            };
+        };
+        let mut urls = vec![meta_item.url.clone()];
+        if let Ok(bytes) = blob.get_bytes(&meta_item.url).await {
+            if let Ok(meta) = serde_json::from_slice::<PersistedFileMeta>(&bytes) {
+                if let Some(u) = meta.blob_url {
+                    urls.push(u);
+                }
+            }
+        }
+        blob.delete_urls(&urls)
+            .await
+            .map_err(|e| ArtifactLookupError::Internal(e.to_string()))?;
+        Ok(())
+    }
+
+    pub async fn delete_result_async(&self, id: &str) -> Result<(), ArtifactLookupError> {
+        let local_deleted = match self.delete_result(id) {
+            Ok(()) => true,
+            Err(ArtifactLookupError::NotFound) => false,
+            Err(e) => return Err(e),
+        };
+        let Some(blob) = &self.inner.blob else {
+            return if local_deleted {
+                Ok(())
+            } else {
+                Err(ArtifactLookupError::NotFound)
+            };
+        };
+        let meta_path = format!("meta/result-{id}.json");
+        let Some(meta_item) = blob
+            .find_exact(&meta_path)
+            .await
+            .map_err(|e| ArtifactLookupError::Internal(e.to_string()))?
+        else {
+            return if local_deleted {
+                Ok(())
+            } else {
+                Err(ArtifactLookupError::NotFound)
+            };
+        };
+        let mut urls = vec![meta_item.url.clone()];
+        if let Ok(bytes) = blob.get_bytes(&meta_item.url).await {
+            if let Ok(meta) = serde_json::from_slice::<PersistedResultMeta>(&bytes) {
+                if let Some(u) = meta.blob_url {
+                    urls.push(u);
+                }
+            }
+        }
+        blob.delete_urls(&urls)
+            .await
+            .map_err(|e| ArtifactLookupError::Internal(e.to_string()))?;
+        Ok(())
+    }
+
+    pub async fn cleanup_expired_async(&self) -> Result<CleanupReport, AppError> {
+        let mut report = self.cleanup_expired()?;
+        let Some(blob) = &self.inner.blob else {
+            return Ok(report);
+        };
+        let now_unix = unix_now();
+        let meta_items = blob.list_prefix("meta/").await?;
+        let mut urls_to_delete = Vec::new();
+        for item in meta_items {
+            if item.pathname.starts_with("meta/file-") && item.pathname.ends_with(".json") {
+                if let Ok(bytes) = blob.get_bytes(&item.url).await {
+                    if let Ok(meta) = serde_json::from_slice::<PersistedFileMeta>(&bytes) {
+                        if meta.expires_at_unix <= now_unix {
+                            urls_to_delete.push(item.url);
+                            if let Some(u) = meta.blob_url {
+                                urls_to_delete.push(u);
+                            }
+                            report.removed_files += 1;
+                        }
+                    }
+                }
+            } else if item.pathname.starts_with("meta/result-") && item.pathname.ends_with(".json")
+            {
+                if let Ok(bytes) = blob.get_bytes(&item.url).await {
+                    if let Ok(meta) = serde_json::from_slice::<PersistedResultMeta>(&bytes) {
+                        if meta.expires_at_unix <= now_unix {
+                            urls_to_delete.push(item.url);
+                            if let Some(u) = meta.blob_url {
+                                urls_to_delete.push(u);
+                            }
+                            report.removed_results += 1;
+                        }
+                    }
+                }
+            }
+        }
+        if !urls_to_delete.is_empty() {
+            blob.delete_urls(&urls_to_delete).await?;
+        }
+        Ok(report)
     }
 
     fn cleanup_abandoned_jobs(&self, max_age: Duration) -> usize {
@@ -807,6 +1236,7 @@ mod tests {
             created_at_unix: 0,
             expires_at_unix: 0,
             spreadsheet_metadata: None,
+            owner_id: None,
         }
     }
 
@@ -894,6 +1324,7 @@ mod tests {
             error: None,
             created_at_unix: 0,
             expires_at_unix: 0,
+            owner_id: None,
         };
         store
             .insert_result(result)
@@ -928,6 +1359,7 @@ mod tests {
                 created_at_unix: super::created_at_unix(),
                 expires_at_unix: super::expires_at_unix(),
                 spreadsheet_metadata: None,
+                owner_id: None,
             })
             .expect("file should be inserted");
 
@@ -969,6 +1401,7 @@ mod tests {
                     created_at_unix: super::created_at_unix(),
                     expires_at_unix: super::expires_at_unix(),
                     spreadsheet_metadata: None,
+                    owner_id: None,
                 })
                 .unwrap();
 
@@ -989,6 +1422,7 @@ mod tests {
                     error: None,
                     created_at_unix: super::created_at_unix(),
                     expires_at_unix: super::expires_at_unix(),
+                    owner_id: None,
                 })
                 .unwrap();
             file_id = fid;

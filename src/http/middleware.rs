@@ -9,7 +9,7 @@ use axum::{
 use super::state::AppState;
 
 const ALLOWED_METHODS: &str = "GET, POST, DELETE, OPTIONS";
-const ALLOWED_HEADERS: &str = "content-type, authorization";
+const ALLOWED_HEADERS: &str = "content-type, authorization, x-fileflow-session";
 
 pub async fn cors(State(state): State<AppState>, request: Request<Body>, next: Next) -> Response {
     let request_origin = request

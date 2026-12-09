@@ -1,0 +1,9 @@
+target/
+.git/
+docs/
+tests/
+.env
+.env.*
+!.env.example
+Dockerfile
+.github/

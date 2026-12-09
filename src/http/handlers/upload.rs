@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::{
     extract::{multipart::MultipartRejection, Multipart, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     Json,
 };
 
@@ -17,12 +17,14 @@ use crate::{
     validation::validate_file,
 };
 
-use super::{allowed_format, input_format, stream_field, validate_upload_name};
+use super::{allowed_format, extract_owner_id, input_format, stream_field, validate_upload_name};
 
 pub async fn upload(
     State(state): State<AppState>,
+    headers: HeaderMap,
     multipart: Result<Multipart, MultipartRejection>,
 ) -> ApiResult<ApiResponse<UploadData>> {
+    let owner_id = extract_owner_id(&headers);
     let mut multipart =
         multipart.map_err(|_| ApiError::bad_request("request must be multipart/form-data"))?;
     let _permit = Arc::clone(&state.upload_concurrency)
@@ -120,9 +122,14 @@ pub async fn upload(
         created_at_unix: created_at_unix(),
         expires_at_unix: expires_at_unix(),
         spreadsheet_metadata,
+        owner_id,
     };
     if let Err(error) = state.files.insert_file(artifact) {
         let _ = state.files.remove_file(&path);
+        return Err(error.into());
+    }
+    if let Err(error) = state.files.persist_file_to_blob(&file_id).await {
+        let _ = state.files.delete_file(&file_id);
         return Err(error.into());
     }
     let stored = state.files.file(&file_id).map_err(ApiError::from)?;

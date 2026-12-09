@@ -62,10 +62,8 @@
 
     return {
       base: "",
-      configured: false,
-      source: "unconfigured",
-      error:
-        "Backend API URL is not configured for this deployment. Set window.FILEFLOW_API_BASE or <meta name=\"fileflow-api-base\" content=\"https://...\">."
+      configured: true,
+      source: "same-origin"
     };
   }
 
@@ -83,18 +81,50 @@
   function getCandidates() {
     const cfg = resolveConfig();
     if (!cfg.configured) return [];
-    const list = [];
     if (cfg.source === "window" || cfg.source === "meta") {
-      list.push(cfg.base);
-      return list;
+      return [cfg.base];
     }
-    if (typeof window !== "undefined" && window.location.protocol !== "file:") {
-      list.push("");
+    if (cfg.source === "same-origin") {
+      return [""];
     }
-    if (!list.includes("http://127.0.0.1:3000")) {
-      list.push("http://127.0.0.1:3000");
+    return ["http://127.0.0.1:3000"];
+  }
+
+  function getSessionId() {
+    if (typeof window === "undefined") return "";
+    try {
+      const key = "fileflow_session_id";
+      let sid = window.sessionStorage.getItem(key);
+      if (!sid) {
+        const bytes = new Uint8Array(16);
+        window.crypto.getRandomValues(bytes);
+        sid = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+        window.sessionStorage.setItem(key, sid);
+      }
+      return sid;
+    } catch {
+      return "";
     }
-    return list;
+  }
+
+  if (typeof window !== "undefined" && typeof window.fetch === "function") {
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = (input, init = {}) => {
+      const url = typeof input === "string" ? input : input && input.url ? input.url : "";
+      const base = resolveBaseUrl();
+      const isApi = url.startsWith("/api/") || (base && url.startsWith(`${base}/api/`));
+      if (isApi) {
+        const sid = getSessionId();
+        if (sid) {
+          const headers = new Headers(init.headers || (typeof input !== "string" && input.headers) || {});
+          if (!headers.has("X-FileFlow-Session")) {
+            headers.set("X-FileFlow-Session", sid);
+          }
+          return nativeFetch(input, { ...init, headers });
+        }
+      }
+      return nativeFetch(input, init);
+    };
   }
 
   window.FileFlowApi = {
@@ -102,6 +132,7 @@
     resolveBaseUrl,
     buildUrl,
     getCandidates,
+    getSessionId,
     isLocalEnvironment
   };
 })();

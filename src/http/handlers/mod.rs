@@ -6,7 +6,10 @@ pub mod results;
 pub mod tasks;
 pub mod upload;
 
-use axum::extract::multipart::Field;
+use axum::{
+    extract::multipart::Field,
+    http::{header, HeaderMap},
+};
 use tokio::{fs::File, io::AsyncWriteExt};
 
 use crate::{
@@ -103,4 +106,51 @@ pub(crate) async fn stream_field(
     }
     output.flush().await.map_err(|_| ApiError::internal())?;
     Ok(size_bytes)
+}
+
+pub(crate) const SESSION_COOKIE_NAME: &str = "fileflow_sid";
+pub(crate) const SESSION_HEADER_NAME: &str = "x-fileflow-session";
+
+fn is_valid_session_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= 128
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub(crate) fn extract_owner_id(headers: &HeaderMap) -> Option<String> {
+    if let Some(value) = headers
+        .get(SESSION_HEADER_NAME)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| is_valid_session_token(v))
+    {
+        return Some(value.to_owned());
+    }
+    let cookie_header = headers.get(header::COOKIE)?.to_str().ok()?;
+    for part in cookie_header.split(';') {
+        let mut kv = part.trim().splitn(2, '=');
+        let name = kv.next()?.trim();
+        let val = kv.next()?.trim();
+        if name == SESSION_COOKIE_NAME && is_valid_session_token(val) {
+            return Some(val.to_owned());
+        }
+    }
+    None
+}
+
+pub(crate) fn verify_owner(stored_owner: Option<&str>, req_owner: Option<&str>) -> ApiResult<()> {
+    match stored_owner {
+        Some(expected) => {
+            if req_owner == Some(expected) {
+                Ok(())
+            } else {
+                Err(ApiError::forbidden(
+                    "you do not have permission to access this resource",
+                ))
+            }
+        }
+        None => Ok(()),
+    }
 }

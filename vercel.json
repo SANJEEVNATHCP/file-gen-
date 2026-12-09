@@ -3,6 +3,33 @@
   "version": 2,
   "outputDirectory": "design",
   "cleanUrls": false,
+  "functions": {
+    "api/axum.rs": {
+      "runtime": "rust",
+      "maxDuration": 60,
+      "memory": 1024
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/axum"
+    },
+    {
+      "source": "/health",
+      "destination": "/api/axum"
+    },
+    {
+      "source": "/ready",
+      "destination": "/api/axum"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/cron/cleanup",
+      "schedule": "0 * * * *"
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)",

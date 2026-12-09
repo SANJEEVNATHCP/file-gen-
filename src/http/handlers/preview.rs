@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use axum::{
     extract::{Path, Query, State},
+    http::HeaderMap,
     Json,
 };
 
@@ -15,13 +16,14 @@ use crate::{
     validation::FileFormat,
 };
 
-use super::{input_format, validate_id};
+use super::{extract_owner_id, input_format, validate_id, verify_owner};
 
 const DEFAULT_PREVIEW_LIMIT: usize = 50;
 const MAX_PREVIEW_LIMIT: usize = 500;
 
 pub async fn preview(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(file_id): Path<String>,
     Query(query): Query<PreviewQuery>,
 ) -> ApiResult<ApiResponse<PreviewPage>> {
@@ -41,7 +43,15 @@ pub async fn preview(
         }
     }
 
-    let artifact = state.files.file(&file_id).map_err(ApiError::from)?;
+    let artifact = state
+        .files
+        .resolve_file_async(&file_id)
+        .await
+        .map_err(ApiError::from)?;
+    verify_owner(
+        artifact.owner_id.as_deref(),
+        extract_owner_id(&headers).as_deref(),
+    )?;
     let format = FileFormat::from_extension(&artifact.extension)
         .and_then(input_format)
         .ok_or_else(|| ApiError::unsupported_format(&artifact.extension))?;

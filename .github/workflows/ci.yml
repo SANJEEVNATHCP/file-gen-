@@ -59,6 +59,8 @@ jobs:
       - name: Verify required documentation and deployment config exist
         run: |
           test -f .env.example
+          test -f .vercelignore
+          test -f api/axum.rs
           test -f Dockerfile
           test -f vercel.json
           test -f docs/CUSTOMISATION_COVERAGE.md

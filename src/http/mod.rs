@@ -31,6 +31,15 @@ pub fn router(state: AppState) -> Router {
         .route("/ready", get(health::ready))
         .route("/api/files/upload", post(handlers::upload::upload))
         .route(
+            "/api/files/upload-authorize",
+            post(handlers::files::upload_authorize),
+        )
+        .route(
+            "/api/files/upload-complete",
+            post(handlers::files::upload_complete),
+        )
+        .route("/api/cron/cleanup", get(handlers::files::cron_cleanup))
+        .route(
             "/api/files/{file_id}",
             get(handlers::files::get_file).delete(handlers::files::delete_file),
         )

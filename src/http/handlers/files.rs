@@ -8,15 +8,17 @@ use std::{
 use axum::{
     body::Body,
     extract::{Path, Query, State},
-    http::{header, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::Response,
     Json,
 };
 use quick_xml::{events::Event, Reader};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::{
     engines::{pdf, spreadsheet_calculator},
+    file_store::{created_at_unix, expires_at_unix, FileArtifact},
     http::{
         dto::{
             ApiResponse, ArchiveEntryDto, FileDto, FileInspectionDto, InspectQuery,
@@ -26,17 +28,29 @@ use crate::{
         errors::{ApiError, ApiResult},
         state::AppState,
     },
-    validation::FileFormat,
+    validation::{validate_file, FileFormat},
 };
 
-use super::{content_type_for, input_format, validate_id};
+use super::{
+    allowed_format, content_type_for, extract_owner_id, input_format, validate_id,
+    validate_upload_name, verify_owner,
+};
 
 pub async fn get_file(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(file_id): Path<String>,
 ) -> ApiResult<ApiResponse<FileDto>> {
     validate_id(&file_id)?;
-    let artifact = state.files.file(&file_id).map_err(ApiError::from)?;
+    let artifact = state
+        .files
+        .resolve_file_async(&file_id)
+        .await
+        .map_err(ApiError::from)?;
+    verify_owner(
+        artifact.owner_id.as_deref(),
+        extract_owner_id(&headers).as_deref(),
+    )?;
     Ok((
         axum::http::StatusCode::OK,
         Json(SuccessEnvelope::new(FileDto::from(&artifact), "file found")),
@@ -45,10 +59,24 @@ pub async fn get_file(
 
 pub async fn delete_file(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(file_id): Path<String>,
 ) -> ApiResult<ApiResponse<Value>> {
     validate_id(&file_id)?;
-    state.files.delete_file(&file_id).map_err(ApiError::from)?;
+    let artifact = state
+        .files
+        .resolve_file_async(&file_id)
+        .await
+        .map_err(ApiError::from)?;
+    verify_owner(
+        artifact.owner_id.as_deref(),
+        extract_owner_id(&headers).as_deref(),
+    )?;
+    state
+        .files
+        .delete_file_async(&file_id)
+        .await
+        .map_err(ApiError::from)?;
     Ok((
         axum::http::StatusCode::OK,
         Json(SuccessEnvelope::new(json!({}), "file deleted")),
@@ -57,11 +85,20 @@ pub async fn delete_file(
 
 pub async fn inspect_file(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(file_id): Path<String>,
     Query(query): Query<InspectQuery>,
 ) -> ApiResult<ApiResponse<FileInspectionDto>> {
     validate_id(&file_id)?;
-    let artifact = state.files.file(&file_id).map_err(ApiError::from)?;
+    let artifact = state
+        .files
+        .resolve_file_async(&file_id)
+        .await
+        .map_err(ApiError::from)?;
+    verify_owner(
+        artifact.owner_id.as_deref(),
+        extract_owner_id(&headers).as_deref(),
+    )?;
     let ext = artifact.extension.to_ascii_lowercase();
     let offset = query.offset.unwrap_or(0);
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
@@ -207,10 +244,19 @@ pub async fn inspect_file(
 
 pub async fn raw_file(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(file_id): Path<String>,
 ) -> ApiResult<Response> {
     validate_id(&file_id)?;
-    let artifact = state.files.file(&file_id).map_err(ApiError::from)?;
+    let artifact = state
+        .files
+        .resolve_file_async(&file_id)
+        .await
+        .map_err(ApiError::from)?;
+    verify_owner(
+        artifact.owner_id.as_deref(),
+        extract_owner_id(&headers).as_deref(),
+    )?;
     let ext = artifact.extension.to_ascii_lowercase();
     if !matches!(
         ext.as_str(),
@@ -239,11 +285,20 @@ pub async fn raw_file(
 
 pub async fn pdf_page_png(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path((file_id, page)): Path<(String, usize)>,
     Query(query): Query<PdfPageRenderQuery>,
 ) -> ApiResult<Response> {
     validate_id(&file_id)?;
-    let artifact = state.files.file(&file_id).map_err(ApiError::from)?;
+    let artifact = state
+        .files
+        .resolve_file_async(&file_id)
+        .await
+        .map_err(ApiError::from)?;
+    verify_owner(
+        artifact.owner_id.as_deref(),
+        extract_owner_id(&headers).as_deref(),
+    )?;
     if !artifact.extension.eq_ignore_ascii_case("pdf") {
         return Err(ApiError::unsupported_format(&artifact.extension));
     }
@@ -477,4 +532,172 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
         out.push(ch);
     }
     out
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadAuthorizeRequest {
+    pub file_name: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadCompleteRequest {
+    pub file_id: String,
+    pub file_name: String,
+    pub blob_url: String,
+}
+
+pub async fn upload_authorize(
+    State(state): State<AppState>,
+    Json(payload): Json<UploadAuthorizeRequest>,
+) -> ApiResult<ApiResponse<Value>> {
+    let (file_name, extension) = validate_upload_name(&payload.file_name)?;
+    let _format = allowed_format(&extension)?;
+    if payload.size_bytes == 0 {
+        return Err(ApiError::invalid_file("uploaded file is empty"));
+    }
+    if payload.size_bytes > state.config.max_file_size_bytes {
+        return Err(ApiError::too_large());
+    }
+    let (file_id, _path) = state.files.new_file_id_and_path(&extension)?;
+    let pathname = format!("uploads/{file_id}.{extension}");
+    Ok((
+        StatusCode::OK,
+        Json(SuccessEnvelope::new(
+            json!({
+                "fileId": file_id,
+                "fileName": file_name,
+                "pathname": pathname,
+                "maxBytes": state.config.max_file_size_bytes,
+                "directBlobSupported": state.files.has_blob(),
+            }),
+            "upload authorized",
+        )),
+    ))
+}
+
+pub async fn upload_complete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<UploadCompleteRequest>,
+) -> ApiResult<ApiResponse<Value>> {
+    validate_id(&payload.file_id)?;
+    let (file_name, extension) = validate_upload_name(&payload.file_name)?;
+    let format = allowed_format(&extension)?;
+    let blob = state
+        .files
+        .blob_client()
+        .ok_or_else(|| ApiError::bad_request("blob storage is not configured"))?;
+    let bytes = blob.get_bytes(&payload.blob_url).await?;
+    if bytes.is_empty() {
+        return Err(ApiError::invalid_file("uploaded file is empty"));
+    }
+    if bytes.len() as u64 > state.config.max_file_size_bytes {
+        return Err(ApiError::too_large());
+    }
+    let path = state
+        .files
+        .root()
+        .join("files")
+        .join(format!("{}.{extension}", payload.file_id));
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|_| ApiError::internal())?;
+    }
+    tokio::fs::write(&path, &bytes)
+        .await
+        .map_err(|_| ApiError::internal())?;
+    let validated =
+        match validate_file(&path, &file_name, &state.validation_policy(vec![format])).await {
+            Ok(v) => v,
+            Err(error) => {
+                let _ = state.files.remove_file(&path);
+                return Err(error.into());
+            }
+        };
+    let spreadsheet_metadata = match input_format(validated.format) {
+        Some(fmt) => match spreadsheet_calculator::inspect_file(
+            path.clone(),
+            fmt,
+            true,
+            Arc::clone(&state.spreadsheet_concurrency),
+        )
+        .await
+        {
+            Ok(m) => Some(m),
+            Err(error) => {
+                let _ = state.files.remove_file(&path);
+                return Err(error.into());
+            }
+        },
+        None => None,
+    };
+    let owner_id = extract_owner_id(&headers);
+    let artifact = FileArtifact {
+        id: payload.file_id.clone(),
+        path: path.clone(),
+        file_name,
+        extension: validated.format.extension().to_owned(),
+        content_type: validated.format.content_type().to_owned(),
+        size_bytes: validated.metadata.size_bytes,
+        created_at_unix: created_at_unix(),
+        expires_at_unix: expires_at_unix(),
+        spreadsheet_metadata,
+        owner_id,
+    };
+    state.files.insert_file(artifact)?;
+    state
+        .files
+        .persist_file_to_blob(&payload.file_id)
+        .await
+        .map_err(ApiError::from)?;
+    let stored = state.files.file(&payload.file_id).map_err(ApiError::from)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(SuccessEnvelope::new(
+            json!({ "file": FileDto::from(&stored) }),
+            "upload completed",
+        )),
+    ))
+}
+
+pub async fn cron_cleanup(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<ApiResponse<Value>> {
+    let expected = state
+        .config
+        .cron_secret
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::unauthorized("cron secret is not configured"))?;
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim);
+    let header_secret = headers
+        .get("x-cron-secret")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim);
+    let authorized = bearer == Some(expected) || header_secret == Some(expected);
+    if !authorized {
+        return Err(ApiError::unauthorized("invalid cron authorization"));
+    }
+    let report = state.files.cleanup_expired_async().await?;
+    Ok((
+        StatusCode::OK,
+        Json(SuccessEnvelope::new(
+            json!({
+                "removedFiles": report.removed_files,
+                "removedUploads": report.removed_uploads,
+                "removedResults": report.removed_results,
+                "removedJobDirs": report.removed_job_dirs,
+            }),
+            "cleanup completed",
+        )),
+    ))
 }

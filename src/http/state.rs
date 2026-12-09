@@ -32,9 +32,17 @@ impl AppState {
             });
         }
 
-        let files = FileStore::with_root_and_ttl(
+        let blob = match config.blob_token.clone() {
+            Some(token) => Some(crate::blob_store::BlobClient::new(
+                token,
+                config.blob_api_base.clone(),
+            )?),
+            None => None,
+        };
+        let files = FileStore::with_options(
             config.storage_root.clone(),
             Duration::from_secs(config.artifact_ttl_seconds),
+            blob,
         )?;
         Ok(Self {
             registry,
@@ -63,6 +71,9 @@ impl AppState {
             storage_root: None,
             artifact_ttl_seconds: 1800,
             cleanup_interval_seconds: 60,
+            blob_token: None,
+            blob_api_base: None,
+            cron_secret: None,
         };
         Self::new(
             config,
