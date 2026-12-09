@@ -2910,7 +2910,6 @@ async fn direct_upload_blocks_untrusted_urls_unauthorized_tokens_and_cleans_inva
     assert!(!blob_items.read().await.contains_key(&bad_path));
 }
 
-
 #[tokio::test]
 async fn invalid_upload_authorization_attempt_does_not_consume_valid_token() {
     let state = AppState::with_limits(1024 * 1024, Arc::new(Semaphore::new(2))).unwrap();
