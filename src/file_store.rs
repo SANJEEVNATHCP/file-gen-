@@ -1137,6 +1137,14 @@ impl FileStore {
                         }
                     }
                 }
+            } else if item.pathname.starts_with("meta/consumed-") && item.pathname.ends_with(".json") {
+                if let Ok(bytes) = blob.get_bytes(&item.url).await {
+                    if let Ok(marker) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                        if marker["expiresAtUnix"].as_u64().unwrap_or(0) <= now_unix {
+                            urls_to_delete.push(item.url);
+                        }
+                    }
+                }
             }
         }
         if !urls_to_delete.is_empty() {
@@ -1187,51 +1195,34 @@ impl FileStore {
         req_owner: Option<&str>,
     ) -> Result<UploadAuthorization, AppError> {
         let now_unix = unix_now();
-        let local_auth = {
-            let mut state = self.lock_state()?;
-            state.auth_tokens.remove(file_id)
-        };
-        let (auth, blob_meta_url) = match local_auth {
-            Some(a) => {
-                let url = if let Some(blob) = &self.inner.blob {
-                    blob.find_exact(&format!("meta/auth-{file_id}.json"))
-                        .await?
-                        .map(|i| i.url)
-                } else {
-                    None
-                };
-                (a, url)
-            }
-            None => {
-                let Some(blob) = &self.inner.blob else {
-                    return Err(AppError::FileAccess {
-                        detail: "upload was not authorized".to_owned(),
-                    });
-                };
-                let Some(item) = blob
-                    .find_exact(&format!("meta/auth-{file_id}.json"))
-                    .await?
-                else {
-                    return Err(AppError::FileAccess {
-                        detail: "upload was not authorized".to_owned(),
-                    });
-                };
-                let bytes = blob.get_bytes(&item.url).await?;
-                let parsed: UploadAuthorization =
-                    serde_json::from_slice(&bytes).map_err(|e| AppError::Processing {
-                        task_type: "storage".to_owned(),
-                        detail: e.to_string(),
-                    })?;
-                (parsed, Some(item.url))
-            }
+        let (auth, auth_meta_url) = if let Some(blob) = &self.inner.blob {
+            let item = blob
+                .find_exact(&format!("meta/auth-{file_id}.json"))
+                .await?
+                .ok_or_else(|| AppError::FileAccess {
+                    detail: "upload was not authorized or has already been used".to_owned(),
+                })?;
+            let bytes = blob.get_bytes(&item.url).await?;
+            let auth: UploadAuthorization =
+                serde_json::from_slice(&bytes).map_err(|e| AppError::Processing {
+                    task_type: "storage".to_owned(),
+                    detail: e.to_string(),
+                })?;
+            (auth, Some(item.url))
+        } else {
+            let state = self.lock_state()?;
+            let auth = state.auth_tokens.get(file_id).cloned().ok_or_else(|| {
+                AppError::FileAccess {
+                    detail: "upload was not authorized or has already been used".to_owned(),
+                }
+            })?;
+            (auth, None)
         };
 
-        if let (Some(blob), Some(url)) = (&self.inner.blob, blob_meta_url) {
-            let _ = blob.delete_urls(&[url]).await;
-        }
-        if auth.expires_at_unix <= now_unix {
+        // Validate all caller-controlled values before consuming the authorization.
+        if auth.file_id != file_id || auth.expires_at_unix <= now_unix {
             return Err(AppError::FileAccess {
-                detail: "upload authorization has expired".to_owned(),
+                detail: "upload authorization is invalid or expired".to_owned(),
             });
         }
         if auth.auth_token != auth_token {
@@ -1245,6 +1236,54 @@ impl FileStore {
                     detail: "upload authorization belongs to a different session".to_owned(),
                 });
             }
+        }
+
+        if let Some(blob) = &self.inner.blob {
+            // A write-once marker provides a cross-instance single-use claim.
+            let marker = serde_json::json!({
+                "fileId": file_id,
+                "consumedAtUnix": now_unix,
+                "expiresAtUnix": auth.expires_at_unix + 600,
+            });
+            let created = blob
+                .put_bytes_once(
+                    &format!("meta/consumed-{file_id}.json"),
+                    "application/json",
+                    serde_json::to_vec(&marker).map_err(|e| AppError::Processing {
+                        task_type: "storage".to_owned(),
+                        detail: e.to_string(),
+                    })?,
+                )
+                .await?;
+            if !created {
+                return Err(AppError::FileAccess {
+                    detail: "upload authorization has already been used".to_owned(),
+                });
+            }
+            if let Some(url) = auth_meta_url {
+                // The marker remains authoritative if metadata deletion transiently fails.
+                let _ = blob.delete_urls(&[url]).await;
+            }
+            if let Ok(mut state) = self.lock_state() {
+                state.auth_tokens.remove(file_id);
+            }
+        } else {
+            // In local mode, validate and remove while holding the same mutex.
+            let mut state = self.lock_state()?;
+            let current = state.auth_tokens.get(file_id).ok_or_else(|| {
+                AppError::FileAccess {
+                    detail: "upload authorization has already been used".to_owned(),
+                }
+            })?;
+            if current.auth_token != auth_token
+                || current.expires_at_unix <= now_unix
+                || current.owner_id.as_deref() != auth.owner_id.as_deref()
+            {
+                return Err(AppError::FileAccess {
+                    detail: "upload authorization changed before it could be consumed".to_owned(),
+                });
+            }
+            state.auth_tokens.remove(file_id);
         }
         Ok(auth)
     }
