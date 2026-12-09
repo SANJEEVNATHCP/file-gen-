@@ -335,9 +335,18 @@ mod tests {
 
     #[test]
     fn clamps_file_upload_size_under_vercel_function_body_limit() {
-        assert_eq!(resolve_max_file_size_bytes(50 * 1024 * 1024, true), 4 * 1024 * 1024);
-        assert_eq!(resolve_max_file_size_bytes(2 * 1024 * 1024, true), 2 * 1024 * 1024);
-        assert_eq!(resolve_max_file_size_bytes(50 * 1024 * 1024, false), 50 * 1024 * 1024);
+        assert_eq!(
+            resolve_max_file_size_bytes(50 * 1024 * 1024, true),
+            4 * 1024 * 1024
+        );
+        assert_eq!(
+            resolve_max_file_size_bytes(2 * 1024 * 1024, true),
+            2 * 1024 * 1024
+        );
+        assert_eq!(
+            resolve_max_file_size_bytes(50 * 1024 * 1024, false),
+            50 * 1024 * 1024
+        );
     }
 
     #[test]
