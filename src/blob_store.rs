@@ -108,6 +108,46 @@ impl BlobClient {
             })
     }
 
+    /// Create a private Blob object only if the pathname does not already exist.
+    /// Vercel Blob rejects a duplicate pathname when overwrite is not enabled.
+    pub async fn put_bytes_once(
+        &self,
+        pathname: &str,
+        content_type: &str,
+        bytes: Vec<u8>,
+    ) -> Result<bool, AppError> {
+        let clean = pathname.trim_start_matches('/');
+        let url = format!("{}/{}", self.api_base, clean);
+        let res = self
+            .http
+            .put(&url)
+            .bearer_auth(&self.token)
+            .header("x-api-version", BLOB_API_VERSION)
+            .header("x-access", "private")
+            .header("x-add-random-suffix", "0")
+            .header("content-type", content_type)
+            .body(bytes)
+            .send()
+            .await
+            .map_err(|err| AppError::Processing {
+                task_type: "blob.put_once".to_owned(),
+                detail: err.to_string(),
+            })?;
+
+        if res.status() == reqwest::StatusCode::CONFLICT {
+            return Ok(false);
+        }
+        if !res.status().is_success() {
+            let status = res.status();
+            let text = res.text().await.unwrap_or_default();
+            return Err(AppError::Processing {
+                task_type: "blob.put_once".to_owned(),
+                detail: format!("Vercel Blob PUT failed ({status}): {text}"),
+            });
+        }
+        Ok(true)
+    }
+
     pub fn validate_blob_url(
         &self,
         blob_url: &str,
